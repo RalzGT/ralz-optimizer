@@ -40,6 +40,7 @@ from src.ui.widgets.cards import (
     MetricCard,
     RiskActionCard,
     StatusCard,
+    TaskProgressBanner,
     TopProcessesCard,
 )
 from src.utils.scanner import SystemScanner
@@ -76,8 +77,9 @@ class ScanWorker(QThread):
 
 
 class BatchActionWorker(QThread):
-    """Executes one or multiple whitelisted actions off the GUI thread (ideal for Winget/Appx)."""
+    """Executes one or multiple whitelisted actions off the GUI thread so Windows never marks Not Responding."""
 
+    item_started = Signal(int, int, str)
     log_signal = Signal(str, str, str)
     item_done = Signal(str, bool)
     batch_finished = Signal(int, int)
@@ -90,7 +92,8 @@ class BatchActionWorker(QThread):
     def run(self) -> None:
         ok_count = 0
         total = len(self.tasks)
-        for task in self.tasks:
+        for idx, task in enumerate(self.tasks):
+            self.item_started.emit(idx, total, str(task.get("description", "Operación")))
             res = self.optimizer.execute_action(
                 category=task["category"],
                 description=task["description"],
@@ -120,16 +123,16 @@ class MainWindow(QMainWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("RalzOptimizer v0.5 · Suite de Optimización Segura")
-        self.resize(1200, 820)
+        self.setWindowTitle("RalzOptimizer v0.5.1 · Suite de Optimización Segura")
+        self.resize(1200, 830)
         self.setMinimumSize(1020, 690)
 
         self.scan_results: Dict[str, Any] = {}
         self.worker: Optional[ScanWorker] = None
         self.batch_worker: Optional[BatchActionWorker] = None
+        self._banner_run_id = 0
         self.log_count = 0
 
-        # App installer state
         self.selected_winget_ids: Set[str] = set()
         self.winget_category_filter: str = "Todas"
         self.winget_search_query: str = ""
@@ -140,6 +143,8 @@ class MainWindow(QMainWindow):
         self.status_cards: Dict[str, StatusCard] = {}
         self.top_proc_card: Optional[TopProcessesCard] = None
         self.snapshot_card: Optional[InteractiveCard] = None
+        self.restore_card: Optional[InteractiveCard] = None
+        self.task_banner: Optional[TaskProgressBanner] = None
         self.page_layouts: Dict[int, QVBoxLayout] = {}
         self.nav_group = QButtonGroup(self)
         self.nav_group.setExclusive(True)
@@ -172,7 +177,7 @@ class MainWindow(QMainWindow):
         root_layout.setContentsMargins(0, 0, 0, 0)
         root_layout.setSpacing(0)
 
-        # 1. Fixed Left Sidebar
+        # 1. Fixed Left Sidebar (Monochromatic geometric glyphs)
         sidebar = QFrame()
         sidebar.setObjectName("Sidebar")
         sidebar.setFixedWidth(242)
@@ -182,7 +187,7 @@ class MainWindow(QMainWindow):
 
         brand_title = QLabel("RalzOptimizer")
         brand_title.setObjectName("BrandTitle")
-        brand_ver = QLabel("v0.5  ·  Debloat, Servicios & Winget")
+        brand_ver = QLabel("v0.5.1  ·  Async & Progress UI")
         brand_ver.setObjectName("BrandVersion")
 
         sb_layout.addWidget(brand_title)
@@ -197,11 +202,11 @@ class MainWindow(QMainWindow):
         nav_items = [
             "◈   Dashboard",
             "✧   Limpieza Segura",
-            "⚡  Rendimiento",
+            "◉   Rendimiento",
             "▸   Arranque",
-            "🛡   Privacidad y Servicios",
+            "❖   Privacidad y Servicios",
             "⌫   Quitar Bloatware",
-            "⬇   Instalar Apps",
+            "⊞   Instalar Apps",
         ]
         for idx, text in enumerate(nav_items):
             btn = QPushButton(text)
@@ -283,6 +288,9 @@ class MainWindow(QMainWindow):
         h_layout.addSpacing(8)
         h_layout.addWidget(self.mode_btn)
 
+        # Global Background Task Progress Banner
+        self.task_banner = TaskProgressBanner()
+
         # 7 Stacked Views
         self.stack = QStackedWidget()
         for idx in range(len(self.SECTION_META)):
@@ -353,14 +361,17 @@ class MainWindow(QMainWindow):
         log_layout.addWidget(self.log_widget)
 
         right_layout.addWidget(header)
+        right_layout.addWidget(self.task_banner)
         right_layout.addWidget(self.stack, 1)
         right_layout.addWidget(log_panel, 0)
 
         root_layout.addWidget(sidebar)
         root_layout.addWidget(right_container, 1)
 
+    def is_batch_running(self) -> bool:
+        return self.batch_worker is not None and self.batch_worker.isRunning()
+
     def confirm_high_risk_if_live(self, title: str, impact: str) -> bool:
-        """Requests explicit user confirmation before running High-Risk actions in Real Execution mode."""
         if self.optimizer.dry_run:
             return True
         box = QMessageBox(self)
@@ -379,6 +390,10 @@ class MainWindow(QMainWindow):
         return box.clickedButton() == btn_go
 
     def toggle_execution_mode(self) -> None:
+        if self.is_batch_running():
+            self.log_message("COLA", "Espera a que termine la operación actual antes de cambiar de modo.", "INFO")
+            return
+
         is_adm = self.optimizer.is_admin()
         priv_txt = "Administrador" if is_adm else "Usuario estándar"
 
@@ -507,20 +522,45 @@ class MainWindow(QMainWindow):
         tasks: List[Dict[str, Any]],
         on_item_done: Optional[Callable[[str, bool], None]] = None,
         on_all_done: Optional[Callable[[int, int], None]] = None,
-    ) -> None:
+    ) -> bool:
         if not tasks:
-            return
-        if self.batch_worker is not None and self.batch_worker.isRunning():
-            self.log_message("COLA", "Ya hay una operación en curso; espera a que finalice.", "INFO")
-            return
+            return False
+        if self.is_batch_running():
+            self.log_message("COLA", "Ya hay una operación en segundo plano en curso; espera a que termine.", "INFO")
+            return False
+
+        self._banner_run_id += 1
+        current_run_id = self._banner_run_id
+        is_sim = self.optimizer.dry_run
+
+        if self.task_banner is not None:
+            self.task_banner.start_batch(total=len(tasks), is_dry_run=is_sim)
 
         self.batch_worker = BatchActionWorker(self.optimizer, tasks)
         self.batch_worker.log_signal.connect(self.log_message)
+        if self.task_banner is not None:
+            self.batch_worker.item_started.connect(self.task_banner.update_step)
         if on_item_done:
             self.batch_worker.item_done.connect(on_item_done)
-        if on_all_done:
-            self.batch_worker.batch_finished.connect(on_all_done)
+
+        def _handle_batch_complete(ok_n: int, tot: int):
+            if self.task_banner is not None:
+                self.task_banner.finish_batch(ok_n, tot, is_dry_run=is_sim)
+                hide_ms = 2600 if is_sim else 4500
+                QTimer.singleShot(
+                    hide_ms,
+                    lambda rid=current_run_id: (
+                        self.task_banner.setVisible(False)
+                        if (self.task_banner is not None and rid == self._banner_run_id and not self.is_batch_running())
+                        else None
+                    ),
+                )
+            if on_all_done:
+                on_all_done(ok_n, tot)
+
+        self.batch_worker.batch_finished.connect(_handle_batch_complete)
         self.batch_worker.start()
+        return True
 
     def perform_scan(self) -> None:
         if self.worker is not None and self.worker.isRunning():
@@ -601,10 +641,50 @@ class MainWindow(QMainWindow):
         if not snap:
             self.log_message("SNAPSHOT", "No existe snapshot previo para restaurar.", "ERROR")
             return
-        count = self.optimizer.revert_to_saved_state(current_scan=self.scan_results)
+        actions = self.optimizer.state.build_revert_actions(
+            current_scan=self.scan_results,
+            include_unchanged_admin=self.optimizer.dry_run,
+        )
+        if not actions:
+            self.log_message("SNAPSHOT", "No hay cambios pendientes por revertir.", "INFO")
+            return
+
         mode_word = "simulados" if self.optimizer.dry_run else "aplicados"
-        if self.snapshot_card is not None:
-            self.snapshot_card.set_badge(f"Revertido ({count} ajustes {mode_word})", "sim")
+        self.run_batch_async(
+            actions,
+            on_all_done=lambda ok_n, _tot: (
+                self.snapshot_card.set_badge(f"Revertido ({ok_n} ajustes {mode_word})", "sim")
+                if self.snapshot_card is not None
+                else None
+            ),
+        )
+
+    def _handle_create_restore_point(self) -> None:
+        task = {
+            "item_id": "vss_restore",
+            "category": "SISTEMA",
+            "description": "Crear Punto de Restauración en Windows (VSS)",
+            "command": 'Checkpoint-Computer -Description "RalzOptimizer Backup" -RestorePointType "MODIFY_SETTINGS"',
+            "requires_admin": True,
+        }
+
+        def _done(ok_n: int, _tot: int):
+            if self.restore_card is not None:
+                if self.restore_card.primary_btn is not None:
+                    self.restore_card.primary_btn.setEnabled(True)
+                    self.restore_card.primary_btn.setText("Crear respaldo")
+                if ok_n > 0:
+                    lbl = "Simulado: Punto VSS" if self.optimizer.dry_run else "Punto creado ✓"
+                    self.restore_card.set_badge(lbl, "sim")
+                else:
+                    self.restore_card.set_badge("Error o requiere Admin", "warn")
+
+        started = self.run_batch_async([task], on_all_done=_done)
+        if started and self.restore_card is not None:
+            self.restore_card.set_badge("Creando en segundo plano...", "info")
+            if self.restore_card.primary_btn is not None:
+                self.restore_card.primary_btn.setEnabled(False)
+                self.restore_card.primary_btn.setText("Creando...")
 
     def _build_dashboard_page(self) -> None:
         layout = self.page_layouts[0]
@@ -658,21 +738,16 @@ class MainWindow(QMainWindow):
         )
         layout.addWidget(self.snapshot_card)
 
-        restore_card = InteractiveCard(
+        self.restore_card = InteractiveCard(
             title="Punto de Restauración de Windows",
-            description="Crea un punto de restauración oficial del sistema antes de desinstalar paquetes o tocar servicios.",
+            description="Crea un punto de restauración oficial en segundo plano sin congelar la ventana (15-30 s).",
             status_badge="Recomendado · Admin",
             control_type="button",
             control_label="Crear respaldo",
             badge_variant="info",
-            on_action=lambda: self.run_action(
-                "SISTEMA",
-                "Crear punto de restauración",
-                'Checkpoint-Computer -Description "RalzOptimizer Backup" -RestorePointType "MODIFY_SETTINGS"',
-                requires_admin=True,
-            ),
+            on_action=self._handle_create_restore_point,
         )
-        layout.addWidget(restore_card)
+        layout.addWidget(self.restore_card)
         layout.addStretch(1)
 
     def update_view_data(self) -> None:
@@ -755,7 +830,7 @@ class MainWindow(QMainWindow):
 
         all_card = InteractiveCard(
             title="Limpieza Segura Completa",
-            description="Limpia en secuencia temporales de usuario, papelera de reciclaje, caché de miniaturas y DNS.",
+            description="Limpia en segundo plano temporales libres, papelera de reciclaje, miniaturas y caché DNS.",
             status_badge=f"Recuperable: {total_mb:.2f} MB ({total_count} elementos)",
             control_type="primary_button",
             control_label=f"{verb} todo",
@@ -766,23 +841,43 @@ class MainWindow(QMainWindow):
         layout.addSpacing(4)
         layout.addWidget(self._section_heading("ELEMENTOS DETECTADOS INDIVIDUALMENTE"))
 
+        t_temp = {
+            "item_id": "clean_temp",
+            "category": "LIMPIEZA",
+            "description": f"Limpiar archivos temporales disponibles ({temp_mb:.2f} MB)",
+            "command": r'Remove-Item -Path "$env:TEMP\*" -Recurse -Force -ErrorAction SilentlyContinue; exit 0',
+            "requires_admin": False,
+        }
+        t_rec = {
+            "item_id": "clean_recycle",
+            "category": "LIMPIEZA",
+            "description": f"Vaciar Papelera de Reciclaje ({rec_mb:.2f} MB)",
+            "command": "Clear-RecycleBin -Force -ErrorAction SilentlyContinue; exit 0",
+            "requires_admin": False,
+        }
+        t_thumb = {
+            "item_id": "clean_thumb",
+            "category": "LIMPIEZA",
+            "description": f"Limpiar caché de miniaturas libre ({thumb_mb:.2f} MB)",
+            "command": r'Remove-Item -Path "$env:LocalAppData\Microsoft\Windows\Explorer\thumbcache_*.db" -Force -ErrorAction SilentlyContinue; exit 0',
+            "requires_admin": False,
+        }
+        t_dns = {
+            "item_id": "clean_dns",
+            "category": "RED",
+            "description": "Vaciar caché de resolución DNS",
+            "command": "ipconfig /flushdns",
+            "requires_admin": False,
+        }
+
         c_temp = InteractiveCard(
             title="Archivos Temporales de Usuario (%TEMP%)",
-            description="Incluye archivos y subcarpetas residuales de instaladores en tu directorio temporal.",
+            description="Elimina archivos y subcarpetas residuales omitiendo automáticamente los que estén en uso.",
             status_badge=f"{temp_mb:.2f} MB · {temp_count} archivos",
             control_type="button",
             control_label=f"{verb} limpieza",
             badge_variant="warn" if temp_mb >= 50.0 else "good",
         )
-        c_temp._on_action = lambda c=c_temp, mb=temp_mb: (
-            self.run_action(
-                "LIMPIEZA",
-                f"Limpiar temporales ({mb:.2f} MB)",
-                r'Remove-Item -Path "$env:TEMP\*" -Recurse -Force -ErrorAction SilentlyContinue',
-            )
-            and c.set_badge(f"{done_prefix} (-{mb:.1f} MB)", "sim")
-        )
-
         c_rec = InteractiveCard(
             title="Papelera de Reciclaje de Windows",
             description="Vacía los elementos eliminados acumulados en las unidades locales del equipo.",
@@ -791,32 +886,14 @@ class MainWindow(QMainWindow):
             control_label=f"{verb} vaciado",
             badge_variant="warn" if rec_mb >= 50.0 else "good",
         )
-        c_rec._on_action = lambda c=c_rec, mb=rec_mb: (
-            self.run_action(
-                "LIMPIEZA",
-                f"Vaciar Papelera de Reciclaje ({mb:.2f} MB)",
-                "Clear-RecycleBin -Force -ErrorAction SilentlyContinue",
-            )
-            and c.set_badge(f"{done_prefix} (-{mb:.1f} MB)", "sim")
-        )
-
         c_thumb = InteractiveCard(
             title="Caché de Miniaturas del Explorador",
-            description="Limpia las bases thumbcache_*.db que no estén en uso por Windows Explorer.",
+            description="Limpia las bases thumbcache_*.db que no estén bloqueadas por Windows Explorer.",
             status_badge=f"{thumb_mb:.2f} MB · {thumb_count} archivos",
             control_type="button",
             control_label=f"{verb} limpieza",
             badge_variant="warn" if thumb_mb >= 25.0 else "good",
         )
-        c_thumb._on_action = lambda c=c_thumb, mb=thumb_mb: (
-            self.run_action(
-                "LIMPIEZA",
-                f"Limpiar miniaturas ({mb:.2f} MB)",
-                r'Remove-Item -Path "$env:LocalAppData\Microsoft\Windows\Explorer\thumbcache_*.db" -Force -ErrorAction SilentlyContinue',
-            )
-            and c.set_badge(f"{done_prefix} (-{mb:.1f} MB)", "sim")
-        )
-
         c_dns = InteractiveCard(
             title="Caché de Resolución DNS",
             description="Refresca la tabla local de nombres de dominio para agilizar respuestas de red.",
@@ -825,19 +902,29 @@ class MainWindow(QMainWindow):
             control_label="Vaciar DNS",
             badge_variant="neutral",
         )
-        c_dns._on_action = lambda c=c_dns: (
-            self.run_action("RED", "Vaciar caché DNS", "ipconfig /flushdns")
-            and c.set_badge(f"{done_prefix}: DNS", "sim")
+
+        card_Lookup = {
+            "clean_temp": (c_temp, f"{done_prefix} ✓"),
+            "clean_recycle": (c_rec, f"{done_prefix} ✓"),
+            "clean_thumb": (c_thumb, f"{done_prefix} ✓"),
+            "clean_dns": (c_dns, f"{done_prefix}: DNS ✓"),
+        }
+
+        def _on_clean_item(item_id: str, ok: bool):
+            if ok and item_id in card_Lookup:
+                target_card, badge_txt = card_Lookup[item_id]
+                target_card.set_badge(badge_txt, "sim")
+
+        c_temp._on_action = lambda: self.run_batch_async([t_temp], on_item_done=_on_clean_item)
+        c_rec._on_action = lambda: self.run_batch_async([t_rec], on_item_done=_on_clean_item)
+        c_thumb._on_action = lambda: self.run_batch_async([t_thumb], on_item_done=_on_clean_item)
+        c_dns._on_action = lambda: self.run_batch_async([t_dns], on_item_done=_on_clean_item)
+
+        all_card._on_action = lambda: self.run_batch_async(
+            [t_temp, t_rec, t_thumb, t_dns],
+            on_item_done=_on_clean_item,
+            on_all_done=lambda ok_n, tot: all_card.set_badge(f"{done_prefix} ({ok_n}/{tot}) ✓", "sim"),
         )
-
-        def _run_all_cleanup():
-            c_temp._on_action()
-            c_rec._on_action()
-            c_thumb._on_action()
-            c_dns._on_action()
-            all_card.set_badge(f"{done_prefix} completo", "sim")
-
-        all_card._on_action = _run_all_cleanup
 
         layout.addWidget(c_temp)
         layout.addWidget(c_rec)
@@ -1037,7 +1124,11 @@ class MainWindow(QMainWindow):
         self._clear_layout(layout)
 
         apps: List[Dict[str, Any]] = self.scan_results.get("startup_apps", [])
-        layout.addWidget(self._section_heading(f"APLICACIONES DETECTADAS EN EL ARRANQUE ({len(apps)})"))
+        layout.addWidget(
+            self._section_heading(
+                f"APLICACIONES EN EL ARRANQUE ({len(apps)}) · REABRE EL ADMIN. DE TAREAS PARA VER CAMBIOS EXTERNOS"
+            )
+        )
 
         if not apps:
             empty_card = StatusCard(
@@ -1095,10 +1186,9 @@ class MainWindow(QMainWindow):
         priv_map = self.scan_results.get("privacy_tweaks", {})
         svc_map = self.scan_results.get("services", {})
 
-        # Quick safe batch preset (Low-Risk items only)
         preset_card = InteractiveCard(
             title="Perfil Recomendado de Privacidad y Telemetría (Solo Riesgo Bajo)",
-            description="Aplica de una vez las políticas anti-telemetría y apaga únicamente los servicios de Riesgo Bajo.",
+            description="Aplica en segundo plano las políticas anti-telemetría y apaga únicamente los servicios de Riesgo Bajo.",
             status_badge="Reversible con Snapshot",
             control_type="primary_button",
             control_label="Simular perfil seguro" if is_sim else "Aplicar perfil seguro",
@@ -1109,7 +1199,8 @@ class MainWindow(QMainWindow):
         layout.addSpacing(4)
         layout.addWidget(self._section_heading("POLÍTICAS DE TELEMETRÍA Y PRIVACIDAD (REGISTRO)"))
 
-        low_risk_Callables: List[Callable] = []
+        preset_tasks: List[Dict[str, Any]] = []
+        preset_cards: Dict[str, RiskActionCard] = {}
 
         for item in PRIVACY_TWEAKS:
             pid = item["id"]
@@ -1153,7 +1244,17 @@ class MainWindow(QMainWindow):
             card._on_primary = _apply_priv
             card._on_secondary = _restore_priv
             if item["risk"] == "bajo":
-                low_risk_Callables.append(_apply_priv)
+                tid = f"priv_{pid}"
+                preset_tasks.append(
+                    {
+                        "item_id": tid,
+                        "category": "PRIVACIDAD",
+                        "description": f"Aplicar: {item['title']}",
+                        "command": item["apply_cmd"],
+                        "requires_admin": item["requires_admin"],
+                    }
+                )
+                preset_cards[tid] = card
             layout.addWidget(card)
 
         layout.addSpacing(6)
@@ -1195,40 +1296,76 @@ class MainWindow(QMainWindow):
             )
 
             def _disable_svc(c=card, sv=svc):
-                ok = self.run_action(
-                    "SERVICIOS",
-                    f"Deshabilitar servicio {sv['name']}",
-                    build_service_disable_cmd(sv["name"]),
-                    requires_admin=True,
+                task = {
+                    "item_id": f"svc_{sv['name']}",
+                    "category": "SERVICIOS",
+                    "description": f"Deshabilitar servicio {sv['name']}",
+                    "command": build_service_disable_cmd(sv["name"]),
+                    "requires_admin": True,
+                }
+                self.run_batch_async(
+                    [task],
+                    on_item_done=lambda _id, ok, cref=c: (
+                        cref.set_status(
+                            "Simulado: Deshabilitado" if self.optimizer.dry_run else "Deshabilitado ✓",
+                            "sim",
+                        )
+                        if ok
+                        else None
+                    ),
                 )
-                if ok:
-                    c.set_status("Simulado: Deshabilitado" if self.optimizer.dry_run else "Deshabilitado", "sim")
 
             def _restore_svc(c=card, sv=svc):
-                ok = self.run_action(
-                    "SERVICIOS",
-                    f"Restaurar servicio {sv['name']} -> {sv['default_start']}",
-                    build_service_restore_cmd(sv["name"], sv["default_start"]),
-                    requires_admin=True,
+                task = {
+                    "item_id": f"svc_rest_{sv['name']}",
+                    "category": "SERVICIOS",
+                    "description": f"Restaurar servicio {sv['name']} ({sv['default_start']})",
+                    "command": build_service_restore_cmd(sv["name"], sv["default_start"]),
+                    "requires_admin": True,
+                }
+                self.run_batch_async(
+                    [task],
+                    on_item_done=lambda _id, ok, cref=c, st_def=sv["default_start"]: (
+                        cref.set_status(
+                            f"{'Simulado' if self.optimizer.dry_run else 'Restaurado'}: {st_def}",
+                            "neutral",
+                        )
+                        if ok
+                        else None
+                    ),
                 )
-                if ok:
-                    c.set_status(
-                        f"{'Simulado' if self.optimizer.dry_run else 'Restaurado'}: {sv['default_start']}",
-                        "neutral",
-                    )
 
             card._on_primary = _disable_svc
             card._on_secondary = _restore_svc
             if exists and svc["risk"] == "bajo":
-                low_risk_Callables.append(_disable_svc)
+                tid = f"svc_{sname}"
+                preset_tasks.append(
+                    {
+                        "item_id": tid,
+                        "category": "SERVICIOS",
+                        "description": f"Deshabilitar servicio {sname}",
+                        "command": build_service_disable_cmd(sname),
+                        "requires_admin": True,
+                    }
+                )
+                preset_cards[tid] = card
             layout.addWidget(card)
 
         def _run_low_risk_preset():
-            for fn in low_risk_Callables:
-                fn()
-            preset_card.set_badge(
-                f"{'Simulado' if self.optimizer.dry_run else 'Aplicado'} ({len(low_risk_Callables)} ajustes)",
-                "sim",
+            self.run_batch_async(
+                preset_tasks,
+                on_item_done=lambda tid, ok: (
+                    preset_cards[tid].set_status(
+                        "Simulado: Aplicado" if self.optimizer.dry_run else "Aplicado ✓",
+                        "sim",
+                    )
+                    if ok and tid in preset_cards
+                    else None
+                ),
+                on_all_done=lambda ok_n, tot: preset_card.set_badge(
+                    f"{'Simulado' if self.optimizer.dry_run else 'Aplicado'} ({ok_n}/{tot})",
+                    "sim",
+                ),
             )
 
         preset_card._on_action = _run_low_risk_preset
@@ -1273,10 +1410,7 @@ class MainWindow(QMainWindow):
 
             btn_style = "DangerBtn" if risk == "alto" else "SecondaryBtn"
             can_click = is_present or is_sim
-            if is_sim:
-                btn_lbl = "Simular desinstalación"
-            else:
-                btn_lbl = "Desinstalar" if is_present else "No instalado"
+            btn_lbl = "Simular desinstalación" if is_sim else ("Desinstalar" if is_present else "No instalado")
 
             card = RiskActionCard(
                 title=item["title"],
@@ -1304,7 +1438,7 @@ class MainWindow(QMainWindow):
                     [task],
                     on_item_done=lambda _id, ok, card_ref=c: (
                         card_ref.set_status(
-                            "Simulado: Desinstalado" if self.optimizer.dry_run else "Desinstalado",
+                            "Simulado: Desinstalado" if self.optimizer.dry_run else "Desinstalado ✓",
                             "sim",
                         )
                         if ok
@@ -1335,7 +1469,7 @@ class MainWindow(QMainWindow):
                 tasks,
                 on_item_done=lambda item_id, ok: (
                     low_tasks_cards[item_id].set_status(
-                        "Simulado: Desinstalado" if self.optimizer.dry_run else "Desinstalado",
+                        "Simulado: Desinstalado" if self.optimizer.dry_run else "Desinstalado ✓",
                         "sim",
                     )
                     if ok and item_id in low_tasks_cards
@@ -1360,7 +1494,6 @@ class MainWindow(QMainWindow):
         wg_ok = wg_info.get("winget_available", True)
         installed_set = set(wg_info.get("installed_ids", []))
 
-        # Top WinUtil-style Action & Filter Bar
         toolbar = QFrame()
         toolbar.setObjectName("ToolbarCard")
         tb_layout = QVBoxLayout(toolbar)
@@ -1390,7 +1523,7 @@ class MainWindow(QMainWindow):
         btn_upgrade.clicked.connect(self._run_winget_upgrade_all)
 
         verb = "Simular instalación" if is_sim else "Instalar seleccionadas"
-        self.install_selected_btn = QPushButton(f"⬇  {verb} ({len(self.selected_winget_ids)})")
+        self.install_selected_btn = QPushButton(f"⊞  {verb} ({len(self.selected_winget_ids)})")
         self.install_selected_btn.setObjectName("PrimaryBtn")
         self.install_selected_btn.setFixedHeight(32)
         self.install_selected_btn.setEnabled(len(self.selected_winget_ids) > 0)
@@ -1431,7 +1564,6 @@ class MainWindow(QMainWindow):
         tb_layout.addLayout(row_cats)
         layout.addWidget(toolbar)
 
-        # Grid Container for Cards
         self.apps_grid_host = QWidget()
         self.apps_grid_layout = QGridLayout(self.apps_grid_host)
         self.apps_grid_layout.setContentsMargins(0, 4, 0, 0)
@@ -1498,8 +1630,8 @@ class MainWindow(QMainWindow):
             return
         n = len(self.selected_winget_ids)
         verb = "Simular instalación" if self.optimizer.dry_run else "Instalar seleccionadas"
-        self.install_selected_btn.setText(f"⬇  {verb} ({n})")
-        self.install_selected_btn.setEnabled(n > 0)
+        self.install_selected_btn.setText(f"⊞  {verb} ({n})")
+        self.install_selected_btn.setEnabled(n > 0 and not self.is_batch_running())
 
     def _on_winget_search_changed(self, text: str) -> None:
         self.winget_search_query = text
@@ -1525,16 +1657,12 @@ class MainWindow(QMainWindow):
             {
                 "item_id": pid,
                 "category": "WINGET",
-                "description": f"Instalar {app_lookup.get(pid, pid)}",
+                "description": f"Instalar {app_lookup.get(pid, pid)} ({pid})",
                 "command": build_winget_install_cmd(pid),
                 "requires_admin": False,
             }
             for pid in ordered_ids
         ]
-
-        if self.install_selected_btn is not None:
-            self.install_selected_btn.setEnabled(False)
-            self.install_selected_btn.setText(f"Procesando ({len(tasks)})...")
 
         def _on_each(pkg_id: str, ok: bool):
             if ok and pkg_id in self.app_cards_by_id:
@@ -1546,13 +1674,16 @@ class MainWindow(QMainWindow):
             self.log_message("WINGET", f"Cola finalizada: {ok_n}/{tot} aplicaciones {mode_lbl}.", "INFO")
             self._refresh_winget_install_btn()
 
-        self.run_batch_async(tasks, on_item_done=_on_each, on_all_done=_on_finished)
+        started = self.run_batch_async(tasks, on_item_done=_on_each, on_all_done=_on_finished)
+        if started and self.install_selected_btn is not None:
+            self.install_selected_btn.setEnabled(False)
+            self.install_selected_btn.setText(f"Instalando ({len(tasks)})...")
 
     def _run_winget_upgrade_all(self) -> None:
         task = {
             "item_id": "upgrade_all",
             "category": "WINGET",
-            "description": "Actualizar todas las aplicaciones instaladas con Winget",
+            "description": "Actualizar aplicaciones instaladas con Winget",
             "command": WINGET_UPGRADE_ALL_CMD,
             "requires_admin": False,
         }

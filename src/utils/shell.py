@@ -14,19 +14,21 @@ WHITELIST_PATTERNS: List[Tuple[str, Pattern[str], bool]] = [
     ("flush_dns", re.compile(r"^ipconfig /flushdns$"), False),
     (
         "temp_cleanup",
-        re.compile(r'^Remove-Item -Path "\$env:TEMP\\\*" -Recurse -Force -ErrorAction SilentlyContinue$'),
+        re.compile(
+            r'^Remove-Item -Path "\$env:TEMP\\\*" -Recurse -Force -ErrorAction SilentlyContinue(?:; exit 0)?$'
+        ),
         True,
     ),
     (
         "thumbcache_cleanup",
         re.compile(
-            r'^Remove-Item -Path "\$env:LocalAppData\\Microsoft\\Windows\\Explorer\\thumbcache_\*\.db" -Force -ErrorAction SilentlyContinue$'
+            r'^Remove-Item -Path "\$env:LocalAppData\\Microsoft\\Windows\\Explorer\\thumbcache_\*\.db" -Force -ErrorAction SilentlyContinue(?:; exit 0)?$'
         ),
         True,
     ),
     (
         "recycle_cleanup",
-        re.compile(r"^Clear-RecycleBin -Force -ErrorAction SilentlyContinue$"),
+        re.compile(r"^Clear-RecycleBin -Force -ErrorAction SilentlyContinue(?:; exit 0)?$"),
         True,
     ),
     (
@@ -114,7 +116,16 @@ class ShellExecutor:
     def match_whitelist(command: str) -> Optional[Tuple[str, bool]]:
         cmd = command.strip()
         if cmd in APPROVED_CATALOG_COMMANDS:
-            uses_ps = cmd.startswith(("Get-AppxPackage", "Stop-Service", "Set-Service", "Remove-Item", "Clear-RecycleBin", "Checkpoint-Computer"))
+            uses_ps = cmd.startswith(
+                (
+                    "Get-AppxPackage",
+                    "Stop-Service",
+                    "Set-Service",
+                    "Remove-Item",
+                    "Clear-RecycleBin",
+                    "Checkpoint-Computer",
+                )
+            )
             return "catalog_approved", uses_ps
 
         for rule_name, pattern, uses_powershell in WHITELIST_PATTERNS:
@@ -155,7 +166,8 @@ class ShellExecutor:
             return {"ok": False, "simulated": False, "reason": "admin_required"}
 
         is_winget = cmd.lower().startswith("winget ")
-        timeout_sec = 300 if is_winget else 60
+        is_restore = cmd.startswith("Checkpoint-Computer")
+        timeout_sec = 600 if is_winget else (180 if is_restore else 60)
         out_encoding = "utf-8" if is_winget else "oem"
 
         try:
@@ -200,7 +212,13 @@ class ShellExecutor:
                 )
 
             if res.returncode == 0:
-                msg = f"{description} [APLICADO] | Comando: {cmd}"
+                combined_out = f"{res.stdout or ''}\n{res.stderr or ''}"
+                extra_note = ""
+                if is_restore and any(
+                    tok in combined_out for tok in ("1440", "WARNING:", "ADVERTENCIA:")
+                ):
+                    extra_note = " (Nota: Windows conserva el punto reciente creado en las últimas 24h)"
+                msg = f"{description} [APLICADO]{extra_note} | Comando: {cmd}"
                 logger.info(f"[EJECUTADO] {category} | {msg}")
                 emit(category, msg, "EJECUTADO")
                 return {"ok": True, "simulated": False}

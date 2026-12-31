@@ -544,3 +544,31 @@ QScrollBar::handle:vertical:hover {
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
     height: 0px;
 }
+/* Top Background Task Progress Banner */
+QFrame#TaskBanner {
+    background-color: #121c29;
+    border-bottom: 1px solid #1e3a5f;
+}
+
+QFrame#TaskBanner[state="done_ok"] {
+    background-color: #0e241b;
+    border-bottom: 1px solid #1b4d38;
+}
+
+QFrame#TaskBanner[state="done_warn"] {
+    background-color: #271e10;
+    border-bottom: 1px solid #664919;
+}
+
+QLabel#TaskBannerTitle {
+    color: #f8fafc;
+    font-size: 12.5px;
+    font-weight: 700;
+}
+
+QLabel#TaskBannerMeta {
+    color: #93c5fd;
+    font-family: "Cascadia Code", "Consolas", monospace;
+    font-size: 11px;
+    font-weight: 600;
+}

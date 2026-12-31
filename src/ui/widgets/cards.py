@@ -1,6 +1,6 @@
 from typing import Any, Callable, Dict, List, Optional
 
-from PySide6.QtCore import QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QVBoxLayout,
+    QWidget,
 )
 
 
@@ -20,6 +21,193 @@ def _refresh_style(widget) -> None:
     widget.style().unpolish(widget)
     widget.style().polish(widget)
     widget.update()
+
+
+class FluentProgressBar(QWidget):
+    """Custom painted Windows 11 progress bar with smooth shimmer and step fill."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedHeight(6)
+        self._progress = 0.0
+        self._indeterminate = True
+        self._finished_state = ""
+        self._phase = 0.0
+
+        self._anim_timer = QTimer(self)
+        self._anim_timer.setInterval(30)
+        self._anim_timer.timeout.connect(self._tick)
+
+    def start_busy(self, indeterminate: bool = True, progress: float = 0.0) -> None:
+        self._finished_state = ""
+        self._indeterminate = indeterminate
+        self._progress = max(0.0, min(1.0, progress))
+        if not self._anim_timer.isActive():
+            self._anim_timer.start()
+        self.update()
+
+    def set_step_progress(self, current_index: int, total: int) -> None:
+        self._finished_state = ""
+        if total <= 1:
+            self._indeterminate = True
+            self._progress = 0.0
+        else:
+            self._indeterminate = False
+            base = current_index / float(total)
+            active_slice = 0.35 / float(total)
+            self._progress = max(0.08, min(0.96, base + active_slice))
+        if not self._anim_timer.isActive():
+            self._anim_timer.start()
+        self.update()
+
+    def finish(self, all_ok: bool = True) -> None:
+        self._anim_timer.stop()
+        self._indeterminate = False
+        self._progress = 1.0
+        self._finished_state = "ok" if all_ok else "warn"
+        self.update()
+
+    def _tick(self) -> None:
+        self._phase = (self._phase + 0.024) % 1.0
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        w = float(self.width())
+        h = float(self.height())
+        r = h / 2.0
+
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QBrush(QColor("#222834")))
+        painter.drawRoundedRect(QRectF(0.0, 0.0, w, h), r, r)
+
+        if self._finished_state == "ok":
+            painter.setBrush(QBrush(QColor("#10b981")))
+            painter.drawRoundedRect(QRectF(0.0, 0.0, w, h), r, r)
+        elif self._finished_state == "warn":
+            painter.setBrush(QBrush(QColor("#f59e0b")))
+            painter.drawRoundedRect(QRectF(0.0, 0.0, w, h), r, r)
+        elif self._indeterminate:
+            seg_w = max(70.0, w * 0.30)
+            travel = w + seg_w
+            x = (self._phase * travel) - seg_w
+            vis_x = max(0.0, x)
+            vis_end = min(w, x + seg_w)
+            if vis_end > vis_x:
+                painter.setBrush(QBrush(QColor("#0ea5e9")))
+                painter.drawRoundedRect(QRectF(vis_x, 0.0, vis_end - v_x if False else vis_end - vis_x, h), r, r)
+        else:
+            fill_w = max(h, w * self._progress)
+            painter.setBrush(QBrush(QColor("#0078D4")))
+            painter.drawRoundedRect(QRectF(0.0, 0.0, fill_w, h), r, r)
+
+            if fill_w > 24.0:
+                hi_w = min(95.0, fill_w * 0.45)
+                hx = (self._phase * (fill_w + hi_w)) - hi_w
+                v_x = max(0.0, hx)
+                v_end = min(fill_w, hx + hi_w)
+                if v_end > v_x:
+                    painter.setBrush(QBrush(QColor("#38bdf8")))
+                    painter.drawRoundedRect(QRectF(v_x, 0.0, v_end - v_x, h), r, r)
+
+        painter.end()
+
+
+class TaskProgressBanner(QFrame):
+    """Top sliding progress banner for Winget installs, System Restore, and batch operations."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("TaskBanner")
+        self.setProperty("state", "running")
+        self.setFixedHeight(54)
+        self.setVisible(False)
+
+        self._elapsed_sec = 0
+        self._current_step = 1
+        self._total = 1
+        self._is_dry_run = True
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 9, 24, 10)
+        layout.setSpacing(7)
+
+        top_row = QHBoxLayout()
+        top_row.setSpacing(12)
+
+        self.title_lbl = QLabel("Procesando operación...")
+        self.title_lbl.setObjectName("TaskBannerTitle")
+
+        self.meta_lbl = QLabel("00:00s")
+        self.meta_lbl.setObjectName("TaskBannerMeta")
+        self.meta_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+
+        top_row.addWidget(self.title_lbl, 1)
+        top_row.addWidget(self.meta_lbl, 0)
+
+        self.bar = FluentProgressBar(self)
+
+        layout.addLayout(top_row)
+        layout.addWidget(self.bar)
+
+        self._clock_timer = QTimer(self)
+        self._clock_timer.setInterval(1000)
+        self._clock_timer.timeout.connect(self._tick_clock)
+
+    @staticmethod
+    def _fmt_time(seconds: int) -> str:
+        mins, rem = divmod(max(0, seconds), 60)
+        return f"{mins:02d}:{rem:02d}s"
+
+    def _update_meta_text(self) -> None:
+        prefix = (
+            f"Paso {self._current_step} de {self._total}  ·  "
+            if self._total > 1
+            else "Trabajando en segundo plano  ·  "
+        )
+        self.meta_lbl.setText(f"{prefix}{self._fmt_time(self._elapsed_sec)}")
+
+    def _tick_clock(self) -> None:
+        self._elapsed_sec += 1
+        self._update_meta_text()
+
+    def start_batch(self, total: int, is_dry_run: bool) -> None:
+        self._elapsed_sec = 0
+        self._current_step = 1
+        self._total = max(1, total)
+        self._is_dry_run = is_dry_run
+
+        self.setProperty("state", "running")
+        _refresh_style(self)
+        self._update_meta_text()
+        self.bar.start_busy(indeterminate=(self._total <= 1), progress=0.0)
+
+        self._clock_timer.stop()
+        if not is_dry_run:
+            self._clock_timer.start()
+        self.setVisible(True)
+
+    def update_step(self, index: int, total: int, description: str) -> None:
+        self._current_step = index + 1
+        self._total = max(1, total)
+        verb = "Simulando" if self._is_dry_run else "Ejecutando"
+        step_tag = f" ({self._current_step}/{self._total})" if self._total > 1 else ""
+        self.title_lbl.setText(f"⟳  {verb}{step_tag}: {description}...")
+        self._update_meta_text()
+        self.bar.set_step_progress(index, self._total)
+
+    def finish_batch(self, ok_count: int, total: int, is_dry_run: bool) -> None:
+        self._clock_timer.stop()
+        all_ok = ok_count == total
+        self.bar.finish(all_ok=all_ok)
+        self.setProperty("state", "done_ok" if all_ok else "done_warn")
+        _refresh_style(self)
+
+        mode_lbl = "Simulación completada" if is_dry_run else "Operación finalizada"
+        icon = "✓" if all_ok else "▲"
+        self.title_lbl.setText(f"{icon}  {mode_lbl}: {ok_count}/{total} completada(s) sin bloquear el sistema")
+        self.meta_lbl.setText(f"Duración: {self._fmt_time(self._elapsed_sec)}")
 
 
 class ToggleSwitch(QCheckBox):
@@ -295,6 +483,7 @@ class InteractiveCard(QFrame):
         self.switch_widget: Optional[ToggleSwitch] = None
         self.combo_widget: Optional[QComboBox] = None
         self.primary_btn: Optional[QPushButton] = None
+        self.secondary_btn: Optional[QPushButton] = None
 
         if control_type in ("button", "primary_button"):
             btn = QPushButton(control_label)
@@ -313,6 +502,7 @@ class InteractiveCard(QFrame):
             btn_sec.setMinimumWidth(122)
             btn_sec.setCursor(Qt.PointingHandCursor)
             btn_sec.clicked.connect(self._handle_secondary_button)
+            self.secondary_btn = btn_sec
 
             btn_pri = QPushButton(control_label or "Revertir original")
             btn_pri.setObjectName("PrimaryBtn")
@@ -395,8 +585,6 @@ class InteractiveCard(QFrame):
 
 
 class RiskActionCard(QFrame):
-    """Detailed card displaying What it does, System Impact, Risk Indicator, and Status."""
-
     RISK_LABELS = {
         "bajo": "● Riesgo Bajo",
         "medio": "▲ Riesgo Medio",
@@ -499,8 +687,6 @@ class RiskActionCard(QFrame):
 
 
 class AppCatalogCard(QFrame):
-    """Selectable WinUtil-style application card for the Winget catalog."""
-
     selection_changed = Signal(str, bool)
 
     def __init__(
