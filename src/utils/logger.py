@@ -1,25 +1,30 @@
 import logging
 import sys
+from pathlib import Path
 
-def setup_logger():
+
+def setup_logger() -> logging.Logger:
     logger = logging.getLogger("RalzOptimizer")
-    logger.setLevel(logging.DEBUG)
+    if logger.handlers:
+        return logger
 
-    # Console handler
+    logger.setLevel(logging.INFO)
+    fmt = logging.Formatter("%(asctime)s | %(levelname)s | %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
+
     c_handler = logging.StreamHandler(sys.stdout)
-    c_handler.setLevel(logging.DEBUG)
-
-    # Formatter
-    fmt = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
     c_handler.setFormatter(fmt)
-
     logger.addHandler(c_handler)
+
+    try:
+        log_dir = Path(__file__).resolve().parents[2] / "logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        f_handler = logging.FileHandler(log_dir / "ralz_optimizer.log", encoding="utf-8")
+        f_handler.setFormatter(fmt)
+        logger.addHandler(f_handler)
+    except Exception:
+        pass
+
     return logger
 
-logger = setup_logger()
 
-def log_action(action_type, command, dry_run=True):
-    if dry_run:
-        logger.info(f"[DRY-RUN] Would execute {action_type}: {command}")
-    else:
-        logger.info(f"Executing {action_type}: {command}")
+logger = setup_logger()

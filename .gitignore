@@ -21,3 +21,8 @@ ENV/
 # OS
 Thumbs.db
 Desktop.ini
+backups/
+logs/
+build/
+dist/
+*.spec

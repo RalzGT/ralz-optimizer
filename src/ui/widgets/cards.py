@@ -1,16 +1,18 @@
-from typing import Any, Callable, List, Optional
-from PySide6.QtCore import Qt, Signal, QRectF, QSize
-from PySide6.QtGui import QPainter, QColor, QPen, QBrush
+from typing import Any, Callable, Dict, List, Optional
+
+from PySide6.QtCore import QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QPainter, QPen
 from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
     QFrame,
-    QVBoxLayout,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QProgressBar,
     QPushButton,
-    QComboBox,
-    QCheckBox,
     QSizePolicy,
+    QVBoxLayout,
 )
 
 
@@ -80,11 +82,11 @@ class MetricCard(QFrame):
     def __init__(self, title: str, percentage: float = 0.0, detail: str = ""):
         super().__init__()
         self.setObjectName("MetricCard")
-        self.setFixedHeight(118)
+        self.setFixedHeight(114)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 14, 18, 14)
-        layout.setSpacing(8)
+        layout.setContentsMargins(18, 13, 18, 13)
+        layout.setSpacing(7)
 
         top_row = QHBoxLayout()
         top_row.setSpacing(8)
@@ -136,11 +138,11 @@ class StatusCard(QFrame):
     def __init__(self, title: str, value: str, status: str, variant: str = "neutral"):
         super().__init__()
         self.setObjectName("StatusCard")
-        self.setFixedHeight(100)
+        self.setFixedHeight(96)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 12, 18, 12)
-        layout.setSpacing(6)
+        layout.setContentsMargins(18, 11, 18, 11)
+        layout.setSpacing(5)
 
         self.title_label = QLabel(title)
         self.title_label.setObjectName("StatusTitle")
@@ -168,8 +170,78 @@ class StatusCard(QFrame):
         _refresh_style(self.badge_label)
 
 
+class TopProcessesCard(QFrame):
+    """Compact read-only card listing top 5 RAM-consuming processes."""
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("InteractiveCard")
+        self._layout = QVBoxLayout(self)
+        self._layout.setContentsMargins(18, 13, 18, 13)
+        self._layout.setSpacing(8)
+
+        header = QHBoxLayout()
+        title = QLabel("Top 5 Aplicaciones por Consumo de RAM")
+        title.setObjectName("CardTitle")
+        badge = QLabel("Solo lectura · Agrupado por proceso")
+        badge.setObjectName("CardBadge")
+        badge.setProperty("variant", "neutral")
+        badge.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+        header.addWidget(title)
+        header.addWidget(badge)
+        header.addStretch()
+        self._layout.addLayout(header)
+
+        self._grid = QGridLayout()
+        self._grid.setHorizontalSpacing(14)
+        self._grid.setVerticalSpacing(6)
+        self._layout.addLayout(self._grid)
+        self.update_processes([])
+
+    def update_processes(self, processes: List[Dict[str, Any]]) -> None:
+        while self._grid.count():
+            item = self._grid.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+
+        if not processes:
+            lbl = QLabel("Analizando procesos activos...")
+            lbl.setObjectName("CardDesc")
+            self._grid.addWidget(lbl, 0, 0)
+            return
+
+        max_mb = max((float(p.get("ram_mb", 1.0)) for p in processes), default=1.0)
+        for row, proc in enumerate(processes):
+            name = str(proc.get("name", "Proceso"))
+            inst = int(proc.get("instances", 1))
+            mb = float(proc.get("ram_mb", 0.0))
+            pct = float(proc.get("ram_percent", 0.0))
+
+            name_lbl = QLabel(f"{name}  ({inst})" if inst > 1 else name)
+            name_lbl.setObjectName("ProcName")
+            name_lbl.setMinimumWidth(190)
+
+            bar = QProgressBar()
+            bar.setObjectName("ProcBar")
+            bar.setRange(0, 100)
+            bar.setValue(max(4, min(100, int((mb / max(1.0, max_mb)) * 100))))
+            bar.setFixedHeight(6)
+            bar.setTextVisible(False)
+
+            val_lbl = QLabel(f"{mb:,.0f} MB  ({pct:.1f}%)")
+            val_lbl.setObjectName("ProcValue")
+            val_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            val_lbl.setMinimumWidth(125)
+
+            self._grid.addWidget(name_lbl, row, 0)
+            self._grid.addWidget(bar, row, 1)
+            self._grid.addWidget(val_lbl, row, 2)
+
+        self._grid.setColumnStretch(1, 1)
+
+
 class InteractiveCard(QFrame):
-    """Uniform interactive card with inline status badge and right-aligned control."""
+    """Uniform interactive card with inline status badge and right-aligned control(s)."""
 
     clicked = Signal()
 
@@ -180,23 +252,28 @@ class InteractiveCard(QFrame):
         status_badge: str,
         control_type: str = "button",
         control_value: Any = None,
-        control_label: str = "Simular",
+        control_label: str = "Aplicar",
         on_action: Optional[Callable] = None,
         badge_variant: str = "neutral",
         selected_option: Optional[str] = None,
+        secondary_label: Optional[str] = None,
+        on_secondary_action: Optional[Callable] = None,
     ):
         super().__init__()
         self.setObjectName("InteractiveCard")
-        self.setMinimumHeight(80)
+        self.setMinimumHeight(78)
         self.setMaximumHeight(94)
 
+        self._on_action = on_action
+        self._on_secondary_action = on_secondary_action
+
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(18, 14, 18, 14)
+        layout.setContentsMargins(18, 13, 18, 13)
         layout.setSpacing(16)
 
-        # Left column: Title + inline badge on row 1, description on row 2
+        # Left column
         left_layout = QVBoxLayout()
-        left_layout.setSpacing(5)
+        left_layout.setSpacing(4)
 
         title_row = QHBoxLayout()
         title_row.setSpacing(10)
@@ -220,13 +297,14 @@ class InteractiveCard(QFrame):
         left_layout.addLayout(title_row)
         left_layout.addWidget(self.desc_label)
 
-        # Right column: Interactive control
+        # Right column
         right_layout = QHBoxLayout()
-        right_layout.setSpacing(10)
+        right_layout.setSpacing(8)
         right_layout.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
 
         self.switch_widget: Optional[ToggleSwitch] = None
         self.combo_widget: Optional[QComboBox] = None
+        self.primary_btn: Optional[QPushButton] = None
 
         if control_type in ("button", "primary_button"):
             btn = QPushButton(control_label)
@@ -235,8 +313,27 @@ class InteractiveCard(QFrame):
             btn.setMinimumWidth(138)
             btn.setCursor(Qt.PointingHandCursor)
             btn.clicked.connect(self._handle_button)
-            self._on_action = on_action
+            self.primary_btn = btn
             right_layout.addWidget(btn)
+
+        elif control_type == "dual_button":
+            btn_sec = QPushButton(secondary_label or "Guardar actual")
+            btn_sec.setObjectName("SecondaryBtn")
+            btn_sec.setFixedHeight(32)
+            btn_sec.setMinimumWidth(122)
+            btn_sec.setCursor(Qt.PointingHandCursor)
+            btn_sec.clicked.connect(self._handle_secondary_button)
+
+            btn_pri = QPushButton(control_label or "Revertir original")
+            btn_pri.setObjectName("PrimaryBtn")
+            btn_pri.setFixedHeight(32)
+            btn_pri.setMinimumWidth(132)
+            btn_pri.setCursor(Qt.PointingHandCursor)
+            btn_pri.clicked.connect(self._handle_button)
+            self.primary_btn = btn_pri
+
+            right_layout.addWidget(btn_sec)
+            right_layout.addWidget(btn_pri)
 
         elif control_type == "switch":
             is_on = bool(control_value)
@@ -245,7 +342,6 @@ class InteractiveCard(QFrame):
 
             sw = ToggleSwitch(checked=is_on)
             self.switch_widget = sw
-            self._on_action = on_action
             sw.clicked.connect(self._handle_switch)
 
             right_layout.addWidget(self.state_label)
@@ -267,8 +363,8 @@ class InteractiveCard(QFrame):
             btn.setFixedHeight(32)
             btn.setFixedWidth(92)
             btn.setCursor(Qt.PointingHandCursor)
-            self._on_action = on_action
             btn.clicked.connect(self._handle_combo)
+            self.primary_btn = btn
 
             right_layout.addWidget(combo)
             right_layout.addWidget(btn)
@@ -280,6 +376,10 @@ class InteractiveCard(QFrame):
         self.clicked.emit()
         if self._on_action:
             self._on_action()
+
+    def _handle_secondary_button(self) -> None:
+        if self._on_secondary_action:
+            self._on_secondary_action()
 
     def _handle_switch(self, checked: bool) -> None:
         self.state_label.setText("Activo" if checked else "Inactivo")

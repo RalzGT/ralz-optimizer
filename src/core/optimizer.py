@@ -1,22 +1,60 @@
-from src.utils.shell import ShellExecutor
+from typing import Any, Callable, Dict, Optional
+
 from src.core.state import StateManager
-from typing import Optional, Callable
+from src.utils.shell import ShellExecutor, is_user_admin
+
 
 class OptimizerEngine:
-    def __init__(self, dry_run: bool = True, log_callback: Optional[Callable[[str, str], None]] = None):
+    """Central coordinator connecting UI actions, state snapshots, and whitelisted execution."""
+
+    def __init__(
+        self,
+        dry_run: bool = True,
+        log_callback: Optional[Callable[[str, str, str], None]] = None,
+    ):
         self.shell = ShellExecutor(dry_run=dry_run, log_callback=log_callback)
         self.state = StateManager()
+        self.log_callback = log_callback
 
-    def run_cleanup(self):
-        """Section: Limpieza Segura"""
-        self.shell.run_safe_cleanup()
+    @property
+    def dry_run(self) -> bool:
+        return self.shell.dry_run
 
-    def run_performance_tuning(self):
-        """Section: Rendimiento"""
-        # Example commands
-        self.shell.run_command("powercfg /hibernate off")
+    def set_dry_run(self, enabled: bool) -> None:
+        self.shell.dry_run = bool(enabled)
 
-    def run_startup_management(self):
-        """Section: Arranque"""
-        # Logic for startup programs
-        pass
+    @staticmethod
+    def is_admin() -> bool:
+        return is_user_admin()
+
+    def execute_action(
+        self,
+        category: str,
+        description: str,
+        command: str,
+        requires_admin: bool = False,
+    ) -> Dict[str, Any]:
+        return self.shell.execute(
+            category=category,
+            description=description,
+            command=command,
+            requires_admin=requires_admin,
+        )
+
+    def revert_to_saved_state(self, current_scan: Optional[Dict[str, Any]] = None) -> int:
+        # In Real mode, skip unchanged admin commands so standard users don't hit unnecessary warnings
+        actions = self.state.build_revert_actions(
+            current_scan=current_scan,
+            include_unchanged_admin=self.dry_run,
+        )
+        applied = 0
+        for act in actions:
+            res = self.execute_action(
+                category=act["category"],
+                description=act["description"],
+                command=act["command"],
+                requires_admin=act["requires_admin"],
+            )
+            if res.get("ok"):
+                applied += 1
+        return applied

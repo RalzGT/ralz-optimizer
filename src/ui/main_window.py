@@ -1,9 +1,10 @@
+import ctypes
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import psutil
-from PySide6.QtCore import Qt, QThread, Signal, QTimer
+from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFrame,
@@ -11,6 +12,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
@@ -19,14 +21,37 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from src.core.dry_run import DryRunManager
 from src.core.optimizer import OptimizerEngine
-from src.ui.widgets.cards import InteractiveCard, MetricCard, StatusCard
+from src.core.state import build_startup_approved_cmd
+from src.ui.widgets.cards import InteractiveCard, MetricCard, StatusCard, TopProcessesCard
 from src.utils.scanner import SystemScanner
+from src.utils.telemetry import TelemetryProvider
+
+
+def enable_windows_dark_titlebar(hwnd: int) -> None:
+    """Enables Windows 11/10 native dark title bar via DWM API."""
+    try:
+        dwmapi = ctypes.windll.dwmapi
+        val = ctypes.c_int(1)
+        res = dwmapi.DwmSetWindowAttribute(
+            ctypes.c_void_p(hwnd),
+            ctypes.c_int(20),
+            ctypes.byref(val),
+            ctypes.sizeof(val),
+        )
+        if res != 0:
+            dwmapi.DwmSetWindowAttribute(
+                ctypes.c_void_p(hwnd),
+                ctypes.c_int(19),
+                ctypes.byref(val),
+                ctypes.sizeof(val),
+            )
+    except Exception:
+        pass
 
 
 class ScanWorker(QThread):
-    """Runs SystemScanner in background so the UI stays responsive."""
+    """Runs SystemScanner in background so the UI stays fluid."""
 
     finished = Signal(dict)
 
@@ -38,17 +63,17 @@ class ScanWorker(QThread):
 
 class MainWindow(QMainWindow):
     SECTION_META = [
-        ("Dashboard", "Resumen de telemetría en vivo y diagnóstico real detectado en tu equipo"),
-        ("Limpieza Segura", "Simulación segura de limpieza de archivos temporales, miniaturas y caché de red"),
-        ("Rendimiento", "Configuración de energía, suspensión, hibernación y efectos visuales de Windows"),
-        ("Arranque", "Programas y accesos directos detectados en el inicio automático del sistema"),
+        ("Dashboard", "Telemetría en vivo, procesos activos, diagnóstico real y respaldos en 1 clic"),
+        ("Limpieza Segura", "Limpieza controlada de archivos temporales, papelera, miniaturas y caché DNS"),
+        ("Rendimiento", "Gestión de planes de energía, tiempos de suspensión, hibernación y efectos visuales"),
+        ("Arranque", "Control reversible de aplicaciones en Registro (HKCU/HKLM) y Carpeta de Inicio"),
     ]
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("RalzOptimizer v0.3 · Modo Seguro")
-        self.resize(1140, 760)
-        self.setMinimumSize(960, 650)
+        self.setWindowTitle("RalzOptimizer v0.4 · Modo Seguro")
+        self.resize(1160, 800)
+        self.setMinimumSize(980, 670)
 
         self.scan_results: Dict[str, Any] = {}
         self.worker: Optional[ScanWorker] = None
@@ -56,21 +81,30 @@ class MainWindow(QMainWindow):
 
         self.metric_cards: Dict[str, MetricCard] = {}
         self.status_cards: Dict[str, StatusCard] = {}
+        self.top_proc_card: Optional[TopProcessesCard] = None
+        self.snapshot_card: Optional[InteractiveCard] = None
         self.page_layouts: Dict[int, QVBoxLayout] = {}
         self.nav_group = QButtonGroup(self)
         self.nav_group.setExclusive(True)
 
+        self.setup_logic()
         self.apply_stylesheet()
         self.init_ui()
-        self.setup_logic()
         self.setup_telemetry()
 
         QTimer.singleShot(120, self.perform_scan)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        enable_windows_dark_titlebar(int(self.winId()))
 
     def apply_stylesheet(self) -> None:
         qss_path = Path(__file__).resolve().parent / "styles" / "style.qss"
         if qss_path.exists():
             self.setStyleSheet(qss_path.read_text(encoding="utf-8"))
+
+    def setup_logic(self) -> None:
+        self.optimizer = OptimizerEngine(dry_run=True, log_callback=self.log_message)
 
     def init_ui(self) -> None:
         central = QWidget()
@@ -84,14 +118,14 @@ class MainWindow(QMainWindow):
         # 1. Fixed Left Sidebar
         sidebar = QFrame()
         sidebar.setObjectName("Sidebar")
-        sidebar.setFixedWidth(230)
+        sidebar.setFixedWidth(234)
         sb_layout = QVBoxLayout(sidebar)
         sb_layout.setContentsMargins(16, 22, 16, 18)
         sb_layout.setSpacing(6)
 
         brand_title = QLabel("RalzOptimizer")
         brand_title.setObjectName("BrandTitle")
-        brand_ver = QLabel("v0.3  ·  Modo Seguro")
+        brand_ver = QLabel("v0.4  ·  Whitelist & Snapshots")
         brand_ver.setObjectName("BrandVersion")
 
         sb_layout.addWidget(brand_title)
@@ -122,18 +156,25 @@ class MainWindow(QMainWindow):
 
         sb_layout.addStretch(1)
 
+        is_adm = self.optimizer.is_admin()
         safety_box = QFrame()
         safety_box.setObjectName("SafetyBox")
         sb_box_layout = QVBoxLayout(safety_box)
         sb_box_layout.setContentsMargins(12, 10, 12, 10)
-        sb_box_layout.setSpacing(3)
-        st = QLabel("Protección Dry-Run")
-        st.setObjectName("SafetyTitle")
-        sd = QLabel("Modo simulación activo: ninguna acción modifica tu Windows real.")
-        sd.setObjectName("SafetyText")
-        sd.setWordWrap(True)
-        sb_box_layout.addWidget(st)
-        sb_box_layout.addWidget(sd)
+        sb_box_layout.setSpacing(4)
+
+        self.safety_title_lbl = QLabel("Protección Dry-Run Activa")
+        self.safety_title_lbl.setObjectName("SafetyTitle")
+
+        priv_txt = "Administrador" if is_adm else "Usuario estándar"
+        self.safety_desc_lbl = QLabel(
+            f"Permisos: {priv_txt}\nLista blanca verificada. Ningún cambio toca tu sistema en modo simulación."
+        )
+        self.safety_desc_lbl.setObjectName("SafetyText")
+        self.safety_desc_lbl.setWordWrap(True)
+
+        sb_box_layout.addWidget(self.safety_title_lbl)
+        sb_box_layout.addWidget(self.safety_desc_lbl)
         sb_layout.addWidget(safety_box)
 
         # 2. Right Content Area
@@ -158,23 +199,32 @@ class MainWindow(QMainWindow):
         title_stack.addWidget(self.header_title)
         title_stack.addWidget(self.header_subtitle)
 
+        self.uptime_lbl = QLabel("Activo: --")
+        self.uptime_lbl.setObjectName("UptimeBadge")
+        self.uptime_lbl.setFixedHeight(28)
+
         self.rescan_btn = QPushButton("↻  Re-escanear")
         self.rescan_btn.setObjectName("SecondaryBtn")
-        self.rescan_btn.setFixedHeight(32)
+        self.rescan_btn.setFixedHeight(30)
         self.rescan_btn.setCursor(Qt.PointingHandCursor)
         self.rescan_btn.clicked.connect(self.perform_scan)
 
-        sim_badge = QLabel("●  Modo Simulación: ACTIVO")
-        sim_badge.setObjectName("SimBadge")
-        sim_badge.setFixedHeight(28)
+        self.mode_btn = QPushButton("●  Modo Simulación: ACTIVO")
+        self.mode_btn.setObjectName("SimBadge")
+        self.mode_btn.setFixedHeight(30)
+        self.mode_btn.setCursor(Qt.PointingHandCursor)
+        self.mode_btn.setToolTip("Haz clic para alternar entre Modo Simulación (Dry-Run) y Ejecución Real protegida")
+        self.mode_btn.clicked.connect(self.toggle_execution_mode)
 
         h_layout.addLayout(title_stack)
         h_layout.addStretch()
+        h_layout.addWidget(self.uptime_lbl)
+        h_layout.addSpacing(8)
         h_layout.addWidget(self.rescan_btn)
         h_layout.addSpacing(8)
-        h_layout.addWidget(sim_badge)
+        h_layout.addWidget(self.mode_btn)
 
-        # Stacked Views inside frameless ScrollAreas
+        # Stacked Views
         self.stack = QStackedWidget()
         for idx in range(4):
             scroll = QScrollArea()
@@ -184,7 +234,7 @@ class MainWindow(QMainWindow):
             page = QWidget()
             page.setObjectName("ScrollPage")
             p_layout = QVBoxLayout(page)
-            p_layout.setContentsMargins(24, 18, 24, 18)
+            p_layout.setContentsMargins(24, 16, 24, 18)
             p_layout.setSpacing(10)
 
             self.page_layouts[idx] = p_layout
@@ -196,7 +246,7 @@ class MainWindow(QMainWindow):
         self._populate_performance_page()
         self._populate_startup_page()
 
-        # Persistent Bottom Activity Log Panel
+        # Bottom Log Panel
         log_panel = QFrame()
         log_panel.setObjectName("LogPanel")
         log_layout = QVBoxLayout(log_panel)
@@ -204,14 +254,20 @@ class MainWindow(QMainWindow):
         log_layout.setSpacing(6)
 
         log_header = QHBoxLayout()
-        log_title = QLabel("Registro de Actividad · Dry-Run")
+        log_title = QLabel("Registro de Actividad · Auditoría de Comandos")
         log_title.setObjectName("LogTitle")
         self.log_counter_lbl = QLabel("0 eventos")
         self.log_counter_lbl.setObjectName("LogCounter")
 
+        export_btn = QPushButton("Exportar .log")
+        export_btn.setObjectName("GhostBtn")
+        export_btn.setFixedSize(96, 26)
+        export_btn.setCursor(Qt.PointingHandCursor)
+        export_btn.clicked.connect(self.export_logs)
+
         clear_btn = QPushButton("Limpiar")
         clear_btn.setObjectName("GhostBtn")
-        clear_btn.setFixedSize(82, 26)
+        clear_btn.setFixedSize(78, 26)
         clear_btn.setCursor(Qt.PointingHandCursor)
         clear_btn.clicked.connect(self.clear_logs)
 
@@ -219,14 +275,16 @@ class MainWindow(QMainWindow):
         log_header.addSpacing(8)
         log_header.addWidget(self.log_counter_lbl)
         log_header.addStretch()
+        log_header.addWidget(export_btn)
+        log_header.addSpacing(6)
         log_header.addWidget(clear_btn)
 
         self.log_widget = QPlainTextEdit()
         self.log_widget.setObjectName("LogConsole")
         self.log_widget.setReadOnly(True)
-        self.log_widget.setFixedHeight(124)
+        self.log_widget.setFixedHeight(120)
         self.log_widget.setPlaceholderText(
-            "Las simulaciones y comandos exactos de Windows aparecerán aquí sin modificar tu equipo..."
+            "Los diagnósticos y comandos validados contra la lista blanca aparecerán aquí..."
         )
 
         log_layout.addLayout(log_header)
@@ -239,9 +297,54 @@ class MainWindow(QMainWindow):
         root_layout.addWidget(sidebar)
         root_layout.addWidget(right_container, 1)
 
-    def setup_logic(self) -> None:
-        self.dry_run_manager = DryRunManager(enabled=True, log_callback=self.log_message)
-        self.optimizer = OptimizerEngine(dry_run=True, log_callback=self.log_message)
+    def toggle_execution_mode(self) -> None:
+        is_adm = self.optimizer.is_admin()
+        priv_txt = "Administrador" if is_adm else "Usuario estándar"
+
+        if self.optimizer.dry_run:
+            box = QMessageBox(self)
+            box.setWindowTitle("Cambiar a Modo Ejecución Real")
+            box.setIcon(QMessageBox.Warning)
+            box.setText(
+                "¿Deseas activar el Modo Ejecución Real?\n\n"
+                f"• Nivel actual de permisos: {priv_txt}\n"
+                "• Solo se permiten comandos aprobados en la lista blanca.\n"
+                "• Tu snapshot de configuración está resguardado en backups/ para revertir cambios.\n"
+                "• Acciones globales (como Hibernación o Punto de Restauración) requieren ejecutar la app como Administrador."
+            )
+            btn_stay = box.addButton("Mantener Simulación", QMessageBox.RejectRole)
+            btn_live = box.addButton("Activar Ejecución Real", QMessageBox.AcceptRole)
+            box.setDefaultButton(btn_stay)
+            enable_windows_dark_titlebar(int(box.winId()))
+            box.exec()
+
+            if box.clickedButton() != btn_live:
+                return
+
+            if self.scan_results:
+                self.optimizer.state.ensure_initial_snapshot(self.scan_results)
+
+            self.optimizer.set_dry_run(False)
+            self.mode_btn.setText("●  Ejecución Real: ACTIVA")
+            self.mode_btn.setObjectName("LiveBadge")
+            self.safety_title_lbl.setText("Modo Ejecución Real")
+            self.safety_desc_lbl.setText(
+                f"Permisos: {priv_txt}\nLos controles aplicarán cambios reales validados por lista blanca."
+            )
+            self.log_message("SEGURIDAD", f"Modo Ejecución Real habilitado por el usuario (Permisos: {priv_txt})", "MODO")
+        else:
+            self.optimizer.set_dry_run(True)
+            self.mode_btn.setText("●  Modo Simulación: ACTIVO")
+            self.mode_btn.setObjectName("SimBadge")
+            self.safety_title_lbl.setText("Protección Dry-Run Activa")
+            self.safety_desc_lbl.setText(
+                f"Permisos: {priv_txt}\nLista blanca verificada. Ningún cambio toca tu sistema en modo simulación."
+            )
+            self.log_message("SEGURIDAD", "Modo Simulación (Dry-Run) reactivado. Sistema protegido.", "MODO")
+
+        self.mode_btn.style().unpolish(self.mode_btn)
+        self.mode_btn.style().polish(self.mode_btn)
+        self._populate_cleanup_page()
 
     def setup_telemetry(self) -> None:
         psutil.cpu_percent(interval=None)
@@ -252,19 +355,19 @@ class MainWindow(QMainWindow):
 
     def update_telemetry(self) -> None:
         try:
-            cpu = psutil.cpu_percent(interval=None)
-            cores = psutil.cpu_count(logical=True) or 1
-            mem = psutil.virtual_memory()
-            disk = psutil.disk_usage("C:\\")
-
-            self.metric_cards["cpu"].update_value(cpu, f"{cores} hilos lógicos activos")
+            stats = TelemetryProvider.get_system_stats()
+            self.uptime_lbl.setText(f"⏱  Activo: {stats['uptime']}")
+            self.metric_cards["cpu"].update_value(
+                stats["cpu_usage"],
+                f"{stats['cpu_cores']} hilos lógicos activos",
+            )
             self.metric_cards["ram"].update_value(
-                mem.percent,
-                f"{mem.used / (1024 ** 3):.1f} / {mem.total / (1024 ** 3):.1f} GB en uso",
+                stats["ram_usage"],
+                f"{stats['ram_used_gb']:.1f} / {stats['ram_total_gb']:.1f} GB en uso",
             )
             self.metric_cards["disco"].update_value(
-                disk.percent,
-                f"{disk.used / (1024 ** 3):.0f} / {disk.total / (1024 ** 3):.0f} GB ocupados en C:",
+                stats["disk_usage"],
+                f"{stats['disk_used_gb']:.0f} / {stats['disk_total_gb']:.0f} GB ocupados en {stats['drive_letter']}",
             )
         except Exception:
             pass
@@ -280,6 +383,18 @@ class MainWindow(QMainWindow):
         self.log_count = 0
         self.log_counter_lbl.setText("0 eventos")
 
+    def export_logs(self) -> None:
+        content = self.log_widget.toPlainText().strip()
+        if not content:
+            self.log_message("LOGS", "No hay eventos para exportar todavía.", "INFO")
+            return
+        log_dir = Path(__file__).resolve().parents[2] / "logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        fname = f"sesion_{datetime.now().strftime('%Y%m%d_%H%M%S')}.log"
+        out_path = log_dir / fname
+        out_path.write_text(content + "\n", encoding="utf-8")
+        self.log_message("LOGS", f"Registro exportado en logs/{fname}", "INFO")
+
     def log_message(self, action_type: str, message: str, prefix: str = "DRY-RUN") -> None:
         timestamp = datetime.now().strftime("%H:%M:%S")
         line = f"[{timestamp}] [{prefix}] {action_type} | {message}"
@@ -289,19 +404,27 @@ class MainWindow(QMainWindow):
         self.log_count += 1
         self.log_counter_lbl.setText(f"{self.log_count} evento" + ("" if self.log_count == 1 else "s"))
 
-    def simulate_command(self, category: str, action_desc: str, command: str) -> None:
-        payload = f"{action_desc} | Comando: {command}"
-        if self.dry_run_manager is not None:
-            self.dry_run_manager.execute(category, payload)
-        else:
-            self.log_message(category, payload)
+    def run_action(
+        self,
+        category: str,
+        description: str,
+        command: str,
+        requires_admin: bool = False,
+    ) -> bool:
+        res = self.optimizer.execute_action(
+            category=category,
+            description=description,
+            command=command,
+            requires_admin=requires_admin,
+        )
+        return bool(res.get("ok"))
 
     def perform_scan(self) -> None:
         if self.worker is not None and self.worker.isRunning():
             return
         self.rescan_btn.setEnabled(False)
         self.rescan_btn.setText("Escaneando...")
-        self.log_message("SCAN", "Analizando estado actual del sistema en modo solo lectura...", prefix="INFO")
+        self.log_message("SCAN", "Escaneando diagnóstico del sistema en modo solo lectura...", prefix="INFO")
 
         self.worker = ScanWorker()
         self.worker.finished.connect(self.on_scan_finished)
@@ -312,15 +435,27 @@ class MainWindow(QMainWindow):
         self.rescan_btn.setEnabled(True)
         self.rescan_btn.setText("↻  Re-escanear")
 
+        snap = self.optimizer.state.ensure_initial_snapshot(self.scan_results)
+        active_snap = self.optimizer.state.load_active_snapshot() or snap
+        if self.snapshot_card is not None and active_snap:
+            lbl = active_snap.get("label", "Snapshot")
+            tm = active_snap.get("saved_time_short", "--:--")
+            self.snapshot_card.set_badge(f"{lbl} · {tm}", "good")
+
         self.update_view_data()
 
         tf = self.scan_results.get("temp_files", {})
-        total_mb = float(tf.get("temp_mb", 0.0)) + float(tf.get("thumbcache_mb", 0.0))
+        rb = self.scan_results.get("recycle_bin", {})
+        total_mb = (
+            float(tf.get("temp_mb", 0.0))
+            + float(tf.get("thumbcache_mb", 0.0))
+            + float(rb.get("recycle_mb", 0.0))
+        )
         scheme = (self.scan_results.get("power_and_sleep", {}).get("active_scheme") or {}).get("name", "No detectado")
         apps_n = len(self.scan_results.get("startup_apps", []))
         self.log_message(
             "SCAN",
-            f"Diagnóstico listo: {total_mb:.1f} MB temporales · Plan: {scheme} · {apps_n} app(s) en inicio",
+            f"Listo: {total_mb:.1f} MB limpiables (incl. papelera) · Plan: {scheme} · {apps_n} entrada(s) en arranque",
             prefix="INFO",
         )
 
@@ -339,6 +474,26 @@ class MainWindow(QMainWindow):
             elif item.layout() is not None:
                 self._clear_layout(item.layout())
 
+    def _handle_save_snapshot(self) -> None:
+        if not self.scan_results:
+            self.log_message("SNAPSHOT", "Espera a que termine el escaneo inicial.", "INFO")
+            return
+        snap = self.optimizer.state.save_manual_snapshot(self.scan_results)
+        tm = snap.get("saved_time_short", "--:--")
+        if self.snapshot_card is not None:
+            self.snapshot_card.set_badge(f"Guardado · {tm}", "info")
+        self.log_message("SNAPSHOT", "Configuración actual guardada en backups/saved_state.json", "INFO")
+
+    def _handle_revert_snapshot(self) -> None:
+        snap = self.optimizer.state.load_active_snapshot()
+        if not snap:
+            self.log_message("SNAPSHOT", "No existe snapshot previo para restaurar.", "ERROR")
+            return
+        count = self.optimizer.revert_to_saved_state(current_scan=self.scan_results)
+        mode_word = "simulados" if self.optimizer.dry_run else "aplicados"
+        if self.snapshot_card is not None:
+            self.snapshot_card.set_badge(f"Revertido ({count} ajustes {mode_word})", "sim")
+
     def _build_dashboard_page(self) -> None:
         layout = self.page_layouts[0]
         self._clear_layout(layout)
@@ -350,19 +505,18 @@ class MainWindow(QMainWindow):
         self.metric_cards = {
             "cpu": MetricCard("Uso de CPU", 0.0, "Calculando carga..."),
             "ram": MetricCard("Memoria RAM", 0.0, "Calculando memoria..."),
-            "disco": MetricCard("Disco Principal (C:)", 0.0, "Calculando espacio..."),
+            "disco": MetricCard("Disco del Sistema", 0.0, "Calculando espacio..."),
         }
         for card in self.metric_cards.values():
             metrics_row.addWidget(card)
         layout.addLayout(metrics_row)
 
-        layout.addSpacing(4)
         layout.addWidget(self._section_heading("DIAGNÓSTICO DETECTADO EN EL EQUIPO"))
 
         grid = QGridLayout()
         grid.setSpacing(12)
         self.status_cards = {
-            "temp": StatusCard("Temporales y Caché", "Escaneando...", "Analizando %TEMP%", "neutral"),
+            "temp": StatusCard("Basura Temporal y Papelera", "Escaneando...", "Analizando %TEMP% y Papelera", "neutral"),
             "power": StatusCard("Plan de Energía Activo", "Escaneando...", "Consultando powercfg", "neutral"),
             "hiber": StatusCard("Hibernación del Sistema", "Escaneando...", "Consultando estado", "neutral"),
             "sleep": StatusCard("Suspensión (CA / Batería)", "Escaneando...", "Consultando tiempos", "neutral"),
@@ -373,20 +527,37 @@ class MainWindow(QMainWindow):
         grid.addWidget(self.status_cards["sleep"], 1, 1)
         layout.addLayout(grid)
 
-        layout.addSpacing(4)
-        layout.addWidget(self._section_heading("RESPALDO PREVENTIVO"))
+        layout.addWidget(self._section_heading("USO DE MEMORIA POR APLICACIÓN"))
+        self.top_proc_card = TopProcessesCard()
+        layout.addWidget(self.top_proc_card)
+
+        layout.addWidget(self._section_heading("RESPALDO Y RECUPERACIÓN EN 1 CLIC"))
+
+        self.snapshot_card = InteractiveCard(
+            title="Snapshot de Configuración (JSON Local)",
+            description="Guarda tu energía, suspensión, efectos visuales y arranque para revertir cambios en un clic.",
+            status_badge="Preparando línea base...",
+            control_type="dual_button",
+            secondary_label="Guardar actual",
+            control_label="Revertir original",
+            badge_variant="good",
+            on_secondary_action=self._handle_save_snapshot,
+            on_action=self._handle_revert_snapshot,
+        )
+        layout.addWidget(self.snapshot_card)
 
         restore_card = InteractiveCard(
-            title="Punto de Restauración del Sistema",
-            description="Crea un punto de control de Windows antes de aplicar cualquier cambio de configuración.",
-            status_badge="Recomendado",
-            control_type="primary_button",
+            title="Punto de Restauración de Windows",
+            description="Crea un punto de control oficial del sistema antes de operaciones de mantenimiento.",
+            status_badge="Recomendado · Admin",
+            control_type="button",
             control_label="Crear respaldo",
-            badge_variant="good",
-            on_action=lambda: self.simulate_command(
+            badge_variant="info",
+            on_action=lambda: self.run_action(
                 "SISTEMA",
                 "Crear punto de restauración",
                 'Checkpoint-Computer -Description "RalzOptimizer Backup" -RestorePointType "MODIFY_SETTINGS"',
+                requires_admin=True,
             ),
         )
         layout.addWidget(restore_card)
@@ -394,17 +565,21 @@ class MainWindow(QMainWindow):
 
     def update_view_data(self) -> None:
         tf = self.scan_results.get("temp_files", {})
+        rb = self.scan_results.get("recycle_bin", {})
         temp_mb = float(tf.get("temp_mb", 0.0))
         temp_count = int(tf.get("temp_count", 0))
         thumb_mb = float(tf.get("thumbcache_mb", 0.0))
         thumb_count = int(tf.get("thumbcache_count", 0))
-        total_mb = temp_mb + thumb_mb
-        total_count = temp_count + thumb_count
+        rec_mb = float(rb.get("recycle_mb", 0.0))
+        rec_count = int(rb.get("recycle_count", 0))
+
+        total_mb = temp_mb + thumb_mb + rec_mb
+        total_count = temp_count + thumb_count + rec_count
 
         self.status_cards["temp"].update_status(
             f"{total_mb:.1f} MB",
-            f"{total_count} archivos detectados",
-            "warn" if total_mb >= 50.0 else "good",
+            f"{total_count} elementos (Papelera: {rec_mb:.1f} MB)",
+            "warn" if total_mb >= 80.0 else "good",
         )
 
         ps = self.scan_results.get("power_and_sleep", {})
@@ -434,6 +609,9 @@ class MainWindow(QMainWindow):
             "neutral",
         )
 
+        if self.top_proc_card is not None:
+            self.top_proc_card.update_processes(self.scan_results.get("top_processes", []))
+
         self._populate_cleanup_page()
         self._populate_performance_page()
         self._populate_startup_page()
@@ -442,85 +620,112 @@ class MainWindow(QMainWindow):
         layout = self.page_layouts[1]
         self._clear_layout(layout)
 
+        is_sim = self.optimizer.dry_run
+        verb = "Simular" if is_sim else "Ejecutar"
+        done_prefix = "Simulado" if is_sim else "Limpiado"
+
         tf = self.scan_results.get("temp_files", {})
+        rb = self.scan_results.get("recycle_bin", {})
         temp_mb = float(tf.get("temp_mb", 0.0))
         temp_count = int(tf.get("temp_count", 0))
         thumb_mb = float(tf.get("thumbcache_mb", 0.0))
         thumb_count = int(tf.get("thumbcache_count", 0))
-        total_mb = temp_mb + thumb_mb
-        total_count = temp_count + thumb_count
+        rec_mb = float(rb.get("recycle_mb", 0.0))
+        rec_count = int(rb.get("recycle_count", 0))
+
+        total_mb = temp_mb + thumb_mb + rec_mb
+        total_count = temp_count + thumb_count + rec_count
 
         layout.addWidget(self._section_heading("ACCIONES RÁPIDAS"))
 
         all_card = InteractiveCard(
             title="Limpieza Segura Completa",
-            description="Ejecuta en secuencia la limpieza de temporales de usuario, caché de miniaturas y caché DNS.",
-            status_badge=f"Recuperable: {total_mb:.2f} MB ({total_count} archivos)",
+            description="Limpia en secuencia temporales de usuario, papelera de reciclaje, caché de miniaturas y DNS.",
+            status_badge=f"Recuperable: {total_mb:.2f} MB ({total_count} elementos)",
             control_type="primary_button",
-            control_label="Simular todo",
+            control_label=f"{verb} todo",
             badge_variant="info",
         )
-
         layout.addWidget(all_card)
+
         layout.addSpacing(4)
         layout.addWidget(self._section_heading("ELEMENTOS DETECTADOS INDIVIDUALMENTE"))
 
         c_temp = InteractiveCard(
             title="Archivos Temporales de Usuario (%TEMP%)",
-            description="Elimina archivos residuales de instaladores y procesos cerrados en tu carpeta temporal.",
+            description="Incluye archivos y subcarpetas residuales de instaladores en tu directorio temporal.",
             status_badge=f"{temp_mb:.2f} MB · {temp_count} archivos",
             control_type="button",
-            control_label="Simular limpieza",
-            badge_variant="warn" if temp_mb >= 30.0 else "good",
+            control_label=f"{verb} limpieza",
+            badge_variant="warn" if temp_mb >= 50.0 else "good",
         )
-        c_temp. _on_action = lambda c=c_temp, mb=temp_mb: (
-            c.set_badge(f"Simulado (-{mb:.1f} MB)", "sim"),
-            self.simulate_command(
+        c_temp._on_action = lambda c=c_temp, mb=temp_mb: (
+            self.run_action(
                 "LIMPIEZA",
                 f"Limpiar temporales ({mb:.2f} MB)",
                 r'Remove-Item -Path "$env:TEMP\*" -Recurse -Force -ErrorAction SilentlyContinue',
-            ),
+            )
+            and c.set_badge(f"{done_prefix} (-{mb:.1f} MB)", "sim")
+        )
+
+        c_rec = InteractiveCard(
+            title="Papelera de Reciclaje de Windows",
+            description="Vacía los elementos eliminados acumulados en las unidades locales del equipo.",
+            status_badge=f"{rec_mb:.2f} MB · {rec_count} elementos",
+            control_type="button",
+            control_label=f"{verb} vaciado",
+            badge_variant="warn" if rec_mb >= 50.0 else "good",
+        )
+        c_rec._on_action = lambda c=c_rec, mb=rec_mb: (
+            self.run_action(
+                "LIMPIEZA",
+                f"Vaciar Papelera de Reciclaje ({mb:.2f} MB)",
+                "Clear-RecycleBin -Force -ErrorAction SilentlyContinue",
+            )
+            and c.set_badge(f"{done_prefix} (-{mb:.1f} MB)", "sim")
         )
 
         c_thumb = InteractiveCard(
             title="Caché de Miniaturas del Explorador",
-            description="Limpia únicamente las bases thumbcache_*.db sin tocar configuraciones del Explorador.",
+            description="Limpia las bases thumbcache_*.db que no estén en uso por Windows Explorer.",
             status_badge=f"{thumb_mb:.2f} MB · {thumb_count} archivos",
             control_type="button",
-            control_label="Simular limpieza",
-            badge_variant="warn" if thumb_mb >= 20.0 else "good",
+            control_label=f"{verb} limpieza",
+            badge_variant="warn" if thumb_mb >= 25.0 else "good",
         )
         c_thumb._on_action = lambda c=c_thumb, mb=thumb_mb: (
-            c.set_badge(f"Simulado (-{mb:.1f} MB)", "sim"),
-            self.simulate_command(
+            self.run_action(
                 "LIMPIEZA",
                 f"Limpiar miniaturas ({mb:.2f} MB)",
                 r'Remove-Item -Path "$env:LocalAppData\Microsoft\Windows\Explorer\thumbcache_*.db" -Force -ErrorAction SilentlyContinue',
-            ),
+            )
+            and c.set_badge(f"{done_prefix} (-{mb:.1f} MB)", "sim")
         )
 
         c_dns = InteractiveCard(
             title="Caché de Resolución DNS",
-            description="Vacía las rutas DNS en memoria para refrescar conexiones lentas o dominios cambiados.",
-            status_badge="Servicio DNS listo",
+            description="Refresca la tabla local de nombres de dominio para agilizar respuestas de red.",
+            status_badge="Servicio DNS activo",
             control_type="button",
             control_label="Vaciar DNS",
             badge_variant="neutral",
         )
         c_dns._on_action = lambda c=c_dns: (
-            c.set_badge("Simulado: DNS vaciado", "sim"),
-            self.simulate_command("RED", "Vaciar caché DNS", "ipconfig /flushdns"),
+            self.run_action("RED", "Vaciar caché DNS", "ipconfig /flushdns")
+            and c.set_badge(f"{done_prefix}: DNS", "sim")
         )
 
         def _run_all_cleanup():
             c_temp._on_action()
+            c_rec._on_action()
             c_thumb._on_action()
             c_dns._on_action()
-            all_card.set_badge("Simulación completa ejecutada", "sim")
+            all_card.set_badge(f"{done_prefix} completo", "sim")
 
         all_card._on_action = _run_all_cleanup
 
         layout.addWidget(c_temp)
+        layout.addWidget(c_rec)
         layout.addWidget(c_thumb)
         layout.addWidget(c_dns)
         layout.addStretch(1)
@@ -541,7 +746,7 @@ class MainWindow(QMainWindow):
 
         c_plan = InteractiveCard(
             title="Plan de Energía de Windows",
-            description="Selecciona el esquema real detectado por powercfg para priorizar potencia o batería.",
+            description="Selecciona entre los esquemas detectados por powercfg en tu equipo.",
             status_badge=f"Activo: {active_name}",
             control_type="combo",
             control_value=list(scheme_map.keys()),
@@ -550,12 +755,12 @@ class MainWindow(QMainWindow):
             selected_option=active_name,
         )
         c_plan._on_action = lambda chosen, _idx, c=c_plan, smap=scheme_map: (
-            c.set_badge(f"Simulado: {chosen}", "sim"),
-            self.simulate_command(
+            self.run_action(
                 "ENERGÍA",
                 f"Activar plan '{chosen}'",
-                f"powercfg /setactive {smap.get(chosen, 'GUID_DESCONOCIDO')}",
-            ),
+                f"powercfg /setactive {smap.get(chosen, '')}",
+            )
+            and c.set_badge(f"{'Simulado' if self.optimizer.dry_run else 'Activo'}: {chosen}", "sim")
         )
         layout.addWidget(c_plan)
 
@@ -579,7 +784,7 @@ class MainWindow(QMainWindow):
 
         c_ac = InteractiveCard(
             title="Suspensión con Cargador (Corriente Alterna)",
-            description="Tiempo de inactividad antes de entrar en suspensión cuando la laptop está enchufada.",
+            description="Minutos de inactividad antes de suspender cuando la laptop está conectada.",
             status_badge=f"Actual CA: {ac_cur}",
             control_type="combo",
             control_value=ac_opts,
@@ -588,18 +793,18 @@ class MainWindow(QMainWindow):
             selected_option=ac_cur,
         )
         c_ac._on_action = lambda chosen, _idx, c=c_ac: (
-            c.set_badge(f"Simulado CA: {chosen}", "sim"),
-            self.simulate_command(
+            self.run_action(
                 "ENERGÍA",
                 f"Suspensión con cargador -> {chosen}",
                 f"powercfg /change standby-timeout-ac {_mins_from_label(chosen)}",
-            ),
+            )
+            and c.set_badge(f"{'Simulado' if self.optimizer.dry_run else 'CA'}: {chosen}", "sim")
         )
         layout.addWidget(c_ac)
 
         c_dc = InteractiveCard(
             title="Suspensión en Batería (Corriente Continua)",
-            description="Tiempo de inactividad antes de suspender el equipo usando únicamente la batería.",
+            description="Minutos de inactividad antes de suspender usando únicamente la batería.",
             status_badge=f"Actual CC: {dc_cur}",
             control_type="combo",
             control_value=dc_opts,
@@ -608,31 +813,35 @@ class MainWindow(QMainWindow):
             selected_option=dc_cur,
         )
         c_dc._on_action = lambda chosen, _idx, c=c_dc: (
-            c.set_badge(f"Simulado CC: {chosen}", "sim"),
-            self.simulate_command(
+            self.run_action(
                 "ENERGÍA",
                 f"Suspensión en batería -> {chosen}",
                 f"powercfg /change standby-timeout-dc {_mins_from_label(chosen)}",
-            ),
+            )
+            and c.set_badge(f"{'Simulado' if self.optimizer.dry_run else 'CC'}: {chosen}", "sim")
         )
         layout.addWidget(c_dc)
 
         hib_on = self.scan_results.get("hibernation", {}).get("hibernation_status") == "Enabled"
         c_hib = InteractiveCard(
             title="Hibernación del Sistema (hiberfil.sys)",
-            description="Desactivarla libera varios GB en C: cuando prefieres apagado normal o suspensión.",
+            description="Desactivarla ahorra varios GB en disco (requiere Administrador en ejecución real).",
             status_badge="Estado real: Activada" if hib_on else "Estado real: Desactivada",
             control_type="switch",
             control_value=hib_on,
             badge_variant="warn" if hib_on else "good",
         )
         c_hib._on_action = lambda checked, c=c_hib: (
-            c.set_badge("Simulado: Activada" if checked else "Simulado: Desactivada", "sim"),
-            self.simulate_command(
+            self.run_action(
                 "ENERGÍA",
                 f"{'Habilitar' if checked else 'Deshabilitar'} hibernación",
                 f"powercfg /hibernate {'on' if checked else 'off'}",
-            ),
+                requires_admin=True,
+            )
+            and c.set_badge(
+                f"{'Simulado' if self.optimizer.dry_run else 'Estado'}: {'Activada' if checked else 'Desactivada'}",
+                "sim",
+            )
         )
         layout.addWidget(c_hib)
 
@@ -646,55 +855,64 @@ class MainWindow(QMainWindow):
 
         c_transp = InteractiveCard(
             title="Efectos de Transparencia de Windows",
-            description="Controla los efectos acrílicos y Mica en ventanas y barra de tareas (sin romper fuentes).",
+            description="Activa o desactiva superficies acrílicas y Mica en barra de tareas y ventanas.",
             status_badge="Estado real: Activado" if transp_on else "Estado real: Desactivado",
             control_type="switch",
             control_value=transp_on,
             badge_variant="neutral",
         )
         c_transp._on_action = lambda checked, c=c_transp: (
-            c.set_badge("Simulado: Activado" if checked else "Simulado: Desactivado", "sim"),
-            self.simulate_command(
+            self.run_action(
                 "VISUAL",
                 f"{'Activar' if checked else 'Desactivar'} transparencias",
                 rf'reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize" /v EnableTransparency /t REG_DWORD /d {1 if checked else 0} /f',
-            ),
+            )
+            and c.set_badge(
+                f"{'Simulado' if self.optimizer.dry_run else 'Estado'}: {'Activado' if checked else 'Desactivado'}",
+                "sim",
+            )
         )
         layout.addWidget(c_transp)
 
         c_anim = InteractiveCard(
             title="Animaciones al Minimizar y Maximizar",
-            description="Desactivarlas hace que las ventanas abran y cambien de forma instantánea.",
+            description="Controla la clave MinAnimate de WindowMetrics para transiciones instantáneas.",
             status_badge="Estado real: Activado" if anim_on else "Estado real: Desactivado",
             control_type="switch",
             control_value=anim_on,
             badge_variant="neutral",
         )
         c_anim._on_action = lambda checked, c=c_anim: (
-            c.set_badge("Simulado: Activado" if checked else "Simulado: Desactivado", "sim"),
-            self.simulate_command(
+            self.run_action(
                 "VISUAL",
                 f"{'Activar' if checked else 'Desactivar'} animaciones de ventana",
                 rf'reg add "HKCU\Control Panel\Desktop\WindowMetrics" /v MinAnimate /t REG_SZ /d "{1 if checked else 0}" /f',
-            ),
+            )
+            and c.set_badge(
+                f"{'Simulado' if self.optimizer.dry_run else 'Estado'}: {'Activado' if checked else 'Desactivado'}",
+                "sim",
+            )
         )
         layout.addWidget(c_anim)
 
         c_game = InteractiveCard(
             title="Modo Juego Automático (Windows Game Mode)",
-            description="Prioriza recursos de CPU y GPU para juegos reduciendo actividad en segundo plano.",
+            description="Prioriza ciclos de CPU y GPU en juegos reduciendo tareas secundarias.",
             status_badge="Estado real: Activado" if game_on else "Estado real: Desactivado",
             control_type="switch",
             control_value=game_on,
             badge_variant="good" if game_on else "neutral",
         )
         c_game._on_action = lambda checked, c=c_game: (
-            c.set_badge("Simulado: Activado" if checked else "Simulado: Desactivado", "sim"),
-            self.simulate_command(
+            self.run_action(
                 "JUEGO",
                 f"{'Activar' if checked else 'Desactivar'} Modo Juego",
                 rf'reg add "HKCU\Software\Microsoft\GameBar" /v AutoGameModeEnabled /t REG_DWORD /d {1 if checked else 0} /f',
-            ),
+            )
+            and c.set_badge(
+                f"{'Simulado' if self.optimizer.dry_run else 'Estado'}: {'Activado' if checked else 'Desactivado'}",
+                "sim",
+            )
         )
         layout.addWidget(c_game)
         layout.addStretch(1)
@@ -704,13 +922,13 @@ class MainWindow(QMainWindow):
         self._clear_layout(layout)
 
         apps: List[Dict[str, Any]] = self.scan_results.get("startup_apps", [])
-        layout.addWidget(self._section_heading(f"APLICACIONES EN EL INICIO ({len(apps)} DETECTADAS)"))
+        layout.addWidget(self._section_heading(f"APLICACIONES DETECTADAS EN EL ARRANQUE ({len(apps)})"))
 
         if not apps:
             empty_card = StatusCard(
                 "Inicio limpio",
-                "No se detectaron entradas adicionales",
-                "Registro HKCU/HKLM y Carpeta Inicio revisados",
+                "No se encontraron aplicaciones adicionales",
+                "HKCU, HKLM y Carpeta Inicio verificados",
                 "good",
             )
             layout.addWidget(empty_card)
@@ -720,37 +938,34 @@ class MainWindow(QMainWindow):
         for app in apps:
             raw_name = str(app.get("name", "Aplicación"))
             clean_name = raw_name[:-4] if raw_name.lower().endswith(".lnk") else raw_name
-            source = str(app.get("source", "Registro"))
+            source = str(app.get("source", "HKCU"))
             cmd_path = str(app.get("command", ""))
             short_path = cmd_path if len(cmd_path) <= 68 else ("..." + cmd_path[-65:])
             enabled = bool(app.get("enabled", True))
+            needs_admin = source == "HKLM"
+            src_tag = f"{source} · Admin" if needs_admin else source
 
             card = InteractiveCard(
                 title=clean_name,
-                description=f"Origen: {source}  ·  {short_path}",
-                status_badge="Habilitado al iniciar" if enabled else "Deshabilitado",
+                description=f"Origen: {src_tag}  ·  {short_path}",
+                status_badge="Habilitado" if enabled else "Deshabilitado en Windows",
                 control_type="switch",
                 control_value=enabled,
                 badge_variant="info" if enabled else "neutral",
             )
             card.setToolTip(cmd_path)
 
-            def _toggle_startup(checked: bool, c=card, nm=raw_name, src=source, path=cmd_path):
-                c.set_badge("Simulado: Habilitado" if checked else "Simulado: Deshabilitado", "sim")
-                if src in ("HKCU", "HKLM"):
-                    root = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run" if src == "HKCU" else r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run"
-                    if checked:
-                        sim_cmd = rf'reg add "{root}" /v "{nm}" /t REG_SZ /d "{path}" /f'
-                    else:
-                        sim_cmd = rf'reg delete "{root}" /v "{nm}" /f'
-                else:
-                    action_verb = "Restaurar acceso directo en" if checked else "Mover a respaldo fuera de"
-                    sim_cmd = f'# {action_verb} Carpeta Inicio: "{path}"'
-                self.simulate_command(
+            def _toggle_startup(checked: bool, c=card, nm=raw_name, src=source, adm=needs_admin):
+                cmd = build_startup_approved_cmd(nm, src, checked)
+                ok = self.run_action(
                     "ARRANQUE",
                     f"{'Habilitar' if checked else 'Deshabilitar'} '{nm}' ({src})",
-                    sim_cmd,
+                    cmd,
+                    requires_admin=adm,
                 )
+                if ok:
+                    prefix = "Simulado" if self.optimizer.dry_run else "Estado"
+                    c.set_badge(f"{prefix}: {'Habilitado' if checked else 'Deshabilitado'}", "sim")
 
             card._on_action = _toggle_startup
             layout.addWidget(card)
