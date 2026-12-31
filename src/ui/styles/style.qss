@@ -1,0 +1,43 @@
+/* RalzOptimizer Windows 11 Dark Theme */
+QWidget {
+    background-color: #1c1c1c;
+    color: #ffffff;
+    font-family: "Segoe UI", "Segoe UI Variable", sans-serif;
+}
+
+QMainWindow {
+    border: none;
+}
+
+#Sidebar {
+    background-color: #252525;
+    border-right: 1px solid #333333;
+}
+
+#Card {
+    background-color: #2d2d2d;
+    border-radius: 12px;
+    padding: 20px;
+}
+
+QPushButton {
+    background-color: #3e3e3e;
+    border-radius: 6px;
+    padding: 8px 16px;
+    border: 1px solid #555;
+}
+
+QPushButton:hover {
+    background-color: #4a4a4a;
+}
+
+QCheckBox {
+    spacing: 10px;
+}
+
+#StatusBadge {
+    background-color: #0078d4;
+    padding: 4px 12px;
+    border-radius: 20px;
+    font-weight: bold;
+}

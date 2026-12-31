@@ -1,0 +1,23 @@
+__pycache__/
+*.py[cd]
+*$py.class
+.venv/
+venv/
+ENV/
+.env
+.installed
+.pytest_cache/
+.coverage
+.cache/
+.mypy_cache/
+.ruff_cache/
+
+# IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+Thumbs.db
+Desktop.ini
