@@ -5,6 +5,7 @@ from typing import Any, Callable, Dict, List, Optional, Set
 
 import psutil
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFrame,
@@ -44,6 +45,7 @@ from src.ui.widgets.cards import (
     TopProcessesCard,
 )
 from src.utils.scanner import SystemScanner
+from src.utils.paths import get_logs_dir, get_resource_path
 from src.utils.telemetry import TelemetryProvider
 
 
@@ -161,7 +163,7 @@ class MainWindow(QMainWindow):
         enable_windows_dark_titlebar(int(self.winId()))
 
     def apply_stylesheet(self) -> None:
-        qss_path = Path(__file__).resolve().parent / "styles" / "style.qss"
+        qss_path = get_resource_path("src/ui/styles/style.qss")
         if qss_path.exists():
             self.setStyleSheet(qss_path.read_text(encoding="utf-8"))
 
@@ -487,11 +489,11 @@ class MainWindow(QMainWindow):
         if not content:
             self.log_message("LOGS", "No hay eventos para exportar todavía.", "INFO")
             return
-        log_dir = Path(__file__).resolve().parents[2] / "logs"
-        log_dir.mkdir(parents=True, exist_ok=True)
+        log_dir = get_logs_dir()
         fname = f"sesion_{datetime.now().strftime('%Y%m%d_%H%M%S')}.log"
-        (log_dir / fname).write_text(content + "\n", encoding="utf-8")
-        self.log_message("LOGS", f"Registro exportado en logs/{fname}", "INFO")
+        out_file = log_dir / fname
+        out_file.write_text(content + "\n", encoding="utf-8")
+        self.log_message("LOGS", f"Registro exportado en {out_file}", "INFO")
 
     def log_message(self, action_type: str, message: str, prefix: str = "DRY-RUN") -> None:
         timestamp = datetime.now().strftime("%H:%M:%S")

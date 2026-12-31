@@ -10,6 +10,7 @@ from src.core.catalogs import (
     build_service_restore_cmd,
 )
 from src.utils.logger import logger
+from src.utils.paths import get_backups_dir
 
 
 def build_startup_approved_cmd(name: str, source: str, enable: bool) -> str:
@@ -28,8 +29,7 @@ class StateManager:
     """Persists system configuration snapshots locally in backups/ for 1-click reversion."""
 
     def __init__(self, backup_dir: Optional[Path] = None):
-        root = Path(__file__).resolve().parents[2]
-        self.backup_dir = backup_dir or (root / "backups")
+        self.backup_dir = backup_dir or get_backups_dir()
         self.backup_dir.mkdir(parents=True, exist_ok=True)
         self.original_path = self.backup_dir / "original_state.json"
         self.latest_path = self.backup_dir / "saved_state.json"

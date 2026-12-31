@@ -152,6 +152,7 @@ class SystemScanner:
         try:
             res_act = subprocess.run(
                 ["powercfg", "/getactivescheme"],
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 encoding="oem",
@@ -165,6 +166,7 @@ class SystemScanner:
 
             res_list = subprocess.run(
                 ["powercfg", "/list"],
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 encoding="oem",
@@ -189,6 +191,7 @@ class SystemScanner:
 
             res_sleep = subprocess.run(
                 ["powercfg", "/query", "SCHEME_CURRENT", "SUB_SLEEP", "STANDBYIDLE"],
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 encoding="oem",
@@ -428,6 +431,7 @@ class SystemScanner:
                     "-Command",
                     "Get-AppxPackage | Select-Object -ExpandProperty Name",
                 ],
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -517,7 +521,8 @@ class SystemScanner:
                         "--accept-source-agreements",
                         "--disable-interactivity",
                     ],
-                    capture_output=True,
+                    stdin=subprocess.DEVNULL,
+                capture_output=True,
                     text=True,
                     encoding="utf-8",
                     errors="replace",

@@ -96,7 +96,7 @@ class FluentProgressBar(QWidget):
             vis_end = min(w, x + seg_w)
             if vis_end > vis_x:
                 painter.setBrush(QBrush(QColor("#0ea5e9")))
-                painter.drawRoundedRect(QRectF(vis_x, 0.0, vis_end - v_x if False else vis_end - vis_x, h), r, r)
+                painter.drawRoundedRect(QRectF(vis_x, 0.0, vis_end - vis_x, h), r, r)
         else:
             fill_w = max(h, w * self._progress)
             painter.setBrush(QBrush(QColor("#0078D4")))

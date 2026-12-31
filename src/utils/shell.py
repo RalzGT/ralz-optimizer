@@ -183,7 +183,8 @@ class ShellExecutor:
                 ]
                 res = subprocess.run(
                     args,
-                    capture_output=True,
+                    stdin=subprocess.DEVNULL,
+                capture_output=True,
                     text=True,
                     encoding=out_encoding,
                     errors="replace",
@@ -203,7 +204,8 @@ class ShellExecutor:
                 res = subprocess.run(
                     run_cmd,
                     shell=False,
-                    capture_output=True,
+                    stdin=subprocess.DEVNULL,
+                capture_output=True,
                     text=True,
                     encoding=out_encoding,
                     errors="replace",

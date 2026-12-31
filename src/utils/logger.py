@@ -1,6 +1,7 @@
 import logging
 import sys
-from pathlib import Path
+
+from src.utils.paths import get_logs_dir
 
 
 def setup_logger() -> logging.Logger:
@@ -11,18 +12,21 @@ def setup_logger() -> logging.Logger:
     logger.setLevel(logging.INFO)
     fmt = logging.Formatter("%(asctime)s | %(levelname)s | %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
 
-    c_handler = logging.StreamHandler(sys.stdout)
-    c_handler.setFormatter(fmt)
-    logger.addHandler(c_handler)
+    if sys.stdout is not None:
+        c_handler = logging.StreamHandler(sys.stdout)
+        c_handler.setFormatter(fmt)
+        logger.addHandler(c_handler)
 
     try:
-        log_dir = Path(__file__).resolve().parents[2] / "logs"
-        log_dir.mkdir(parents=True, exist_ok=True)
+        log_dir = get_logs_dir()
         f_handler = logging.FileHandler(log_dir / "ralz_optimizer.log", encoding="utf-8")
         f_handler.setFormatter(fmt)
         logger.addHandler(f_handler)
     except Exception:
         pass
+
+    if not logger.handlers:
+        logger.addHandler(logging.NullHandler())
 
     return logger
 
