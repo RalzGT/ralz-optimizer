@@ -1,6 +1,6 @@
 from typing import Any, Optional, Callable, List, Dict
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QLabel, QProgressBar, QHBoxLayout, QPushButton, QComboBox, QCheckBox
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QFrame
 
 class MetricCard(QFrame):
@@ -20,7 +20,7 @@ class MetricCard(QFrame):
         self.progress_bar = QProgressBar()
         self.progress_bar.setValue(int(percentage))
         self.progress_bar.setFormat(f"{percentage}%")
-        self.progress_bar.set_style_sheet("QProgressBar { border: 1px solid #323238; border-radius: 5px; text-align: center; }")
+        self.progress_bar.setStyleSheet("QProgressBar { border: 1px solid #323238; border-radius: 5px; text-align: center; }")
 
         detail_label = QLabel(detail)
         detail_label.setStyleSheet("color: #aaaaaa; font-size: 12px;")
@@ -29,6 +29,12 @@ class MetricCard(QFrame):
         layout.addWidget(self.percentage_label)
         layout.addWidget(self.progress_bar)
         layout.addWidget(detail_label)
+
+    def update_value(self, percentage: float, detail: str = None):
+        val = float(percentage)
+        self.percentage_label.setText(f"{val:.1f}%")
+        self.progress_bar.setValue(int(val))
+        self.progress_bar.setFormat(f"{val:.1f}%")
 
 class StatusCard(QFrame):
     def __init__(self, title: str, value: str, status: str):
@@ -52,6 +58,7 @@ class StatusCard(QFrame):
         layout.addWidget(status_label)
 
 class InteractiveCard(QFrame):
+    clicked = Signal()
     def __init__(self, title: str, description: str, status_badge: str, control_type: str = "button",
                    control_value: Any = None, control_label: str = "Simular",
                    on_action: Callable = None):
@@ -88,21 +95,21 @@ class InteractiveCard(QFrame):
         if control_type == "button":
             btn = QPushButton(control_label)
             btn.setMinimumHeight(35)
-            btn.clicked.connect(lambda: on_action() if on_action else None)
+            btn.clicked.connect(lambda _=None: (self.clicked.emit(), on_action() if on_action else None))
             control_widget = btn
         elif control_type == "switch":
             cb = QCheckBox()
             cb.setChecked(True if control_value else False)
             cb.setCheckable(True)
             # Style this as a pill switch in QSS
-            cb.clicked.connect(lambda: on_action() if on_action else None)
+            cb.clicked.connect(lambda _=None: (self.clicked.emit(), on_action() if on_action else None))
             control_widget = cb
         elif control_type == "combo":
             combo = QComboBox()
             combo.addItems([control_label] + list(control_value))
             btn = QPushButton("Aplicar")
             btn.setMinimumHeight(35)
-            btn.clicked.connect(lambda: on_action() if on_action else None)
+            btn.clicked.connect(lambda _=None: (self.clicked.emit(), on_action() if on_action else None))
 
             hbox = QHBoxLayout()
             hbox.addWidget(combo)
