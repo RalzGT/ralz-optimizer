@@ -19,6 +19,13 @@ class SystemScanner:
         thumbcache_mb = 0
         thumbcache_count = 0
 
+    def scan_temp_files(self) -> Dict[str, Any]:
+        """Calculates the weight and count of files in %TEMP% and thumbcache_*.db."""
+        temp_mb = 0
+        temp_count = 0
+        thumbcache_mb = 0
+        thumbcache_count = 0
+
         # Scan %TEMP%
         if self.temp_dir:
             try:
@@ -110,6 +117,22 @@ class SystemScanner:
                     if active:
                         results["active_scheme"] = {"name": name, "guid": guid}
 
+            # Get active scheme GUID
+            res_active = subprocess.run(
+                ["powercfg", "/getactivescheme"],
+                capture_output=True,
+                text=True,
+                encoding="oem",
+                errors="replace",
+                creationflags=subprocess.CREATE_NO_WINDOW
+            )
+            if res_active.returncode == 0:
+                active_guid = res_active.stdout.strip()
+                for scheme in results["available_schemes"]:
+                    if scheme["guid"] == active_guid:
+                        scheme["active"] = True
+                        results["active_scheme"] = {"name": scheme["name"], "guid": scheme["guid"]}
+
             # Get sleep settings for the current scheme
             res_sleep = subprocess.run(
                 ["powercfg", "/query", "SCHEME_CURRENT", "SUB_SLEEP", "STANDBYIDLE"],
@@ -180,12 +203,13 @@ class SystemScanner:
                 try:
                     name, _ = winreg.EnumKey(key, i)
                     _, command = winreg.QueryValueEx(key, name)
-                    apps.append({
-                        "name": name,
-                        "command": command,
-                        "enabled": True,
-                        "source": "HKCU"
-                    })
+                    if name.lower() != "desktop.ini":
+                        apps.append({
+                            "name": name,
+                            "command": command,
+                            "enabled": True,
+                            "source": "HKCU"
+                        })
                     i += 1
                 except OSError:
                     break
@@ -201,12 +225,13 @@ class SystemScanner:
                 try:
                     name, _ = winreg.EnumKey(key, i)
                     _, command = winreg.QueryValueEx(key, name)
-                    apps.append({
-                        "name": name,
-                        "command": command,
-                        "enabled": True,
-                        "source": "HKLM"
-                    })
+                    if name.lower() != "desktop.ini":
+                        apps.append({
+                            "name": name,
+                            "command": command,
+                            "enabled": True,
+                            "source": "HKLM"
+                        })
                     i += 1
                 except OSError:
                     break
@@ -220,12 +245,13 @@ class SystemScanner:
             if startup_path.exists():
                 for entry in startup_path.iterdir():
                     if entry.is_file() or entry.is_dir():
-                        apps.append({
-                            "name": entry.name,
-                            "command": str(entry.absolute()),
-                            "enabled": True,
-                            "source": "Carpeta Inicio"
-                        })
+                        if entry.name.lower() != "desktop.ini":
+                            apps.append({
+                                "name": entry.name,
+                                "command": str(entry.absolute()),
+                                "enabled": True,
+                                "source": "Carpeta Inicio"
+                            })
         except Exception:
             pass
 
