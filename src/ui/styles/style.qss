@@ -1,43 +1,65 @@
-/* RalzOptimizer Windows 11 Dark Theme */
+/* RalzOptimizer - Windows 11 Fluent Design Theme */
+
+/* Global Styles */
 QWidget {
-    background-color: #1c1c1c;
+    background-color: #1e1e1e;
     color: #ffffff;
-    font-family: "Segoe UI", "Segoe UI Variable", sans-serif;
+    font-family: "Segoe UI", "Segoe UI Variable", "Segoe MS UI", Arial;
+    font-size: 10pt;
 }
 
-QMainWindow {
-    border: none;
-}
-
+/* Sidebar */
 #Sidebar {
-    background-color: #252525;
+    background-color: #252526;
     border-right: 1px solid #333333;
 }
 
-#Card {
-    background-color: #2d2d2d;
-    border-radius: 12px;
-    padding: 20px;
-}
-
 QPushButton {
-    background-color: #3e3e3e;
-    border-radius: 6px;
-    padding: 8px 16px;
-    border: 1px solid #555;
+    background-color: transparent;
+    border: none;
+    border-radius: 8px;
+    padding: 8px;
+    text-align: left;
 }
 
 QPushButton:hover {
-    background-color: #4a4a4a;
+    background-color: #37373c;
 }
 
-QCheckBox {
-    spacing: 10px;
+QPushButton[active="true"] {
+    background-color: #0078D4;
 }
 
-#StatusBadge {
-    background-color: #0078d4;
-    padding: 4px 12px;
-    border-radius: 20px;
+/* Cards */
+#Card {
+    background-color: #2d2d30;
+    border: 1px solid #3d3d42;
+    border-radius: 12px;
+}
+
+/* Progress Bars */
+QProgressBar {
+    border: 1px solid #3d3d42;
+    border-radius: 4px;
+    text-align: center;
+    background-color: #1a1a1a;
+}
+
+QProgressBar::chunk {
+    background-color: #0078D4;
+    border-radius: 3px;
+}
+
+/* Log Console */
+QPlainTextEdit {
+    background-color: #121212;
+    border: 1px solid #333333;
+    border-radius: 4px;
+    color: #dcdcdc;
+    font-family: "Consolas", "Courier New", monospace;
+}
+
+/* Buttons */
+QPushButton {
     font-weight: bold;
 }
