@@ -33,16 +33,17 @@ class OptimizerEngine:
         description: str,
         command: str,
         requires_admin: bool = False,
+        log_override: Optional[Callable[[str, str, str], None]] = None,
     ) -> Dict[str, Any]:
         return self.shell.execute(
             category=category,
             description=description,
             command=command,
             requires_admin=requires_admin,
+            log_override=log_override,
         )
 
     def revert_to_saved_state(self, current_scan: Optional[Dict[str, Any]] = None) -> int:
-        # In Real mode, skip unchanged admin commands so standard users don't hit unnecessary warnings
         actions = self.state.build_revert_actions(
             current_scan=current_scan,
             include_unchanged_admin=self.dry_run,

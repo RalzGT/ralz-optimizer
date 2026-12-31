@@ -1,14 +1,18 @@
+import concurrent.futures
 import ctypes
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import winreg
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Set, Tuple
 
 import psutil
+
+from src.core.catalogs import BLOATWARE_ITEMS, PRIVACY_TWEAKS, WINDOWS_SERVICES, WINGET_APPS
 
 
 class _SHQUERYRBINFO64(ctypes.Structure):
@@ -63,7 +67,6 @@ class SystemScanner:
         return total_bytes, total_files
 
     def scan_temp_files(self) -> Dict[str, Any]:
-        """Calculates total weight and file count in %TEMP% (recursively) and thumbcache_*.db."""
         temp_bytes, temp_count = (0, 0)
         if self.temp_dir and os.path.isdir(self.temp_dir):
             temp_bytes, temp_count = self._walk_dir_stats(self.temp_dir)
@@ -91,7 +94,6 @@ class SystemScanner:
         }
 
     def scan_recycle_bin(self) -> Dict[str, Any]:
-        """Queries Windows Recycle Bin size and item count via Win32 Shell32 (read-only)."""
         structs = [_SHQUERYRBINFO64, _SHQUERYRBINFO32] if sys.maxsize > 2 ** 32 else [_SHQUERYRBINFO32, _SHQUERYRBINFO64]
         try:
             shell32 = ctypes.windll.shell32
@@ -105,11 +107,9 @@ class SystemScanner:
                     return {"recycle_mb": round(mb, 2), "recycle_count": count}
         except Exception:
             pass
-
         return {"recycle_mb": 0.0, "recycle_count": 0}
 
     def scan_hibernation(self) -> Dict[str, Any]:
-        """Detects hibernation status and hiberfil.sys size if present."""
         status = "Disabled"
         hiber_size_gb = None
 
@@ -133,13 +133,9 @@ class SystemScanner:
         except Exception:
             pass
 
-        return {
-            "hibernation_status": status,
-            "hiberfil_size_gb": hiber_size_gb,
-        }
+        return {"hibernation_status": status, "hiberfil_size_gb": hiber_size_gb}
 
     def scan_power_and_sleep(self) -> Dict[str, Any]:
-        """Retrieves active power scheme, available schemes, and AC/DC standby timeouts."""
         results: Dict[str, Any] = {
             "active_scheme": None,
             "available_schemes": [],
@@ -214,7 +210,6 @@ class SystemScanner:
         return results
 
     def scan_visual_and_gaming(self) -> Dict[str, Any]:
-        """Reads Windows transparency, window animations, and Game Mode independently."""
         enable_transparency = True
         min_animate = True
         auto_game_mode = True
@@ -270,7 +265,6 @@ class SystemScanner:
                     try:
                         name, data, _ = winreg.EnumValue(key, i)
                         if isinstance(data, (bytes, bytearray)) and len(data) >= 1:
-                            # Bit 0 == 0 -> Enabled (0x02, 0x06); Bit 0 == 1 -> Disabled (0x03, 0x01)
                             approved[name.lower()] = (data[0] & 1) == 0
                         i += 1
                     except OSError:
@@ -280,9 +274,7 @@ class SystemScanner:
         return approved
 
     def scan_startup_apps(self) -> List[Dict[str, Any]]:
-        """Reads HKCU/HKLM Run values and Startup folder shortcuts with real Task Manager status."""
         apps: List[Dict[str, Any]] = []
-
         hkcu_approved = self._read_startup_approved_map(
             winreg.HKEY_CURRENT_USER,
             r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run",
@@ -296,61 +288,31 @@ class SystemScanner:
             r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder",
         )
 
-        # 1. HKCU Run
-        try:
-            with winreg.OpenKey(
-                winreg.HKEY_CURRENT_USER,
-                r"Software\Microsoft\Windows\CurrentVersion\Run",
-                0,
-                winreg.KEY_READ,
-            ) as key:
-                i = 0
-                while True:
-                    try:
-                        name, command, _ = winreg.EnumValue(key, i)
-                        if name and name.lower() != "desktop.ini":
-                            apps.append(
-                                {
-                                    "name": name,
-                                    "command": str(command),
-                                    "enabled": hkcu_approved.get(name.lower(), True),
-                                    "source": "HKCU",
-                                }
-                            )
-                        i += 1
-                    except OSError:
-                        break
-        except Exception:
-            pass
+        for hive, subkey, src, app_map in [
+            (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", "HKCU", hkcu_approved),
+            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", "HKLM", hklm_approved),
+        ]:
+            try:
+                with winreg.OpenKey(hive, subkey, 0, winreg.KEY_READ) as key:
+                    i = 0
+                    while True:
+                        try:
+                            name, command, _ = winreg.EnumValue(key, i)
+                            if name and name.lower() != "desktop.ini":
+                                apps.append(
+                                    {
+                                        "name": name,
+                                        "command": str(command),
+                                        "enabled": app_map.get(name.lower(), True),
+                                        "source": src,
+                                    }
+                                )
+                            i += 1
+                        except OSError:
+                            break
+            except Exception:
+                pass
 
-        # 2. HKLM Run
-        try:
-            with winreg.OpenKey(
-                winreg.HKEY_LOCAL_MACHINE,
-                r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
-                0,
-                winreg.KEY_READ,
-            ) as key:
-                i = 0
-                while True:
-                    try:
-                        name, command, _ = winreg.EnumValue(key, i)
-                        if name and name.lower() != "desktop.ini":
-                            apps.append(
-                                {
-                                    "name": name,
-                                    "command": str(command),
-                                    "enabled": hklm_approved.get(name.lower(), True),
-                                    "source": "HKLM",
-                                }
-                            )
-                        i += 1
-                    except OSError:
-                        break
-        except Exception:
-            pass
-
-        # 3. User Startup Folder
         try:
             startup_path = (
                 Path(os.environ.get("APPDATA", ""))
@@ -377,7 +339,6 @@ class SystemScanner:
         return apps
 
     def scan_top_processes(self, limit: int = 5) -> List[Dict[str, Any]]:
-        """Aggregates top RAM-consuming processes by executable name (read-only)."""
         grouped: Dict[str, Dict[str, Any]] = {}
         total_ram = max(1, psutil.virtual_memory().total)
         ignored = {"system idle process", "system", "registry", "memcompression"}
@@ -410,17 +371,205 @@ class SystemScanner:
             for item in ranked
         ]
 
-    def scan_all(self) -> Dict[str, Any]:
-        """Executes all read-only diagnostic sensors."""
+    def scan_privacy_tweaks(self) -> Dict[str, Dict[str, Any]]:
+        """Checks current registry state of each curated privacy/telemetry policy (read-only)."""
+        out: Dict[str, Dict[str, Any]] = {}
+        for item in PRIVACY_TWEAKS:
+            hive = winreg.HKEY_LOCAL_MACHINE if item["hive"] == "HKLM" else winreg.HKEY_CURRENT_USER
+            cur_val = None
+            try:
+                with winreg.OpenKey(hive, item["reg_path"], 0, winreg.KEY_READ) as key:
+                    val, _ = winreg.QueryValueEx(key, item["reg_value"])
+                    cur_val = int(val)
+            except Exception:
+                cur_val = None
+
+            is_optimized = cur_val == int(item["optimized_val"])
+            out[item["id"]] = {
+                "raw_value": cur_val,
+                "optimized": is_optimized,
+            }
+        return out
+
+    def scan_services(self) -> Dict[str, Dict[str, Any]]:
+        """Reads current status and startup type of optional Windows services via psutil (read-only)."""
+        out: Dict[str, Dict[str, Any]] = {}
+        for item in WINDOWS_SERVICES:
+            sname = item["name"]
+            try:
+                svc = psutil.win_service_get(sname)
+                info = svc.as_dict()
+                status = str(info.get("status", "stopped")).lower()
+                start_type = str(info.get("start_type", "manual")).lower()
+                out[sname] = {
+                    "exists": True,
+                    "status": status,
+                    "start_type": start_type,
+                    "disabled": start_type == "disabled",
+                }
+            except Exception:
+                out[sname] = {
+                    "exists": False,
+                    "status": "not_found",
+                    "start_type": "not_found",
+                    "disabled": True,
+                }
+        return out
+
+    def scan_bloatware(self) -> Dict[str, bool]:
+        """Detects which bloatware packages, OneDrive, and Edge are currently installed (read-only)."""
+        appx_names_lower = ""
+        try:
+            res = subprocess.run(
+                [
+                    "powershell.exe",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    "Get-AppxPackage | Select-Object -ExpandProperty Name",
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                creationflags=subprocess.CREATE_NO_WINDOW,
+                timeout=12,
+            )
+            if res.returncode == 0:
+                appx_names_lower = res.stdout.lower()
+        except Exception:
+            pass
+
+        onedrive_paths = [
+            Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "OneDrive" / "OneDrive.exe",
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Microsoft OneDrive" / "OneDrive.exe",
+            Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Microsoft OneDrive" / "OneDrive.exe",
+        ]
+        onedrive_present = any(p.exists() for p in onedrive_paths)
+
+        edge_paths = [
+            Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"))
+            / "Microsoft"
+            / "Edge"
+            / "Application"
+            / "msedge.exe",
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
+            / "Microsoft"
+            / "Edge"
+            / "Application"
+            / "msedge.exe",
+        ]
+        edge_present = any(p.exists() for p in edge_paths)
+
+        detected: Dict[str, bool] = {}
+        for item in BLOATWARE_ITEMS:
+            kind = item["kind"]
+            if kind == "onedrive":
+                detected[item["id"]] = onedrive_present
+            elif kind == "edge":
+                detected[item["id"]] = edge_present
+            else:
+                detected[item["id"]] = any(tok.lower() in appx_names_lower for tok in item["detect_tokens"])
+
+        return detected
+
+    def _read_registry_uninstall_text(self) -> str:
+        names: List[str] = []
+        roots = [
+            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
+            (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall"),
+        ]
+        for hive, path in roots:
+            try:
+                with winreg.OpenKey(hive, path, 0, winreg.KEY_READ) as key:
+                    i = 0
+                    while True:
+                        try:
+                            sub_name = winreg.EnumKey(key, i)
+                            names.append(sub_name.lower())
+                            try:
+                                with winreg.OpenKey(key, sub_name, 0, winreg.KEY_READ) as sk:
+                                    disp, _ = winreg.QueryValueEx(sk, "DisplayName")
+                                    if disp:
+                                        names.append(str(disp).lower())
+                            except OSError:
+                                pass
+                            i += 1
+                        except OSError:
+                            break
+            except Exception:
+                continue
+        return "\n".join(names)
+
+    def scan_installed_winget_apps(self) -> Dict[str, Any]:
+        """Detects winget availability and which catalog apps are already installed (read-only)."""
+        winget_path = shutil.which("winget")
+        winget_available = winget_path is not None
+        corpus = self._read_registry_uninstall_text()
+
+        if winget_available:
+            try:
+                res = subprocess.run(
+                    [
+                        winget_path,
+                        "list",
+                        "--accept-source-agreements",
+                        "--disable-interactivity",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                    timeout=12,
+                )
+                if res.returncode == 0 and res.stdout:
+                    corpus += "\n" + res.stdout.lower()
+            except Exception:
+                pass
+
+        installed_ids: Set[str] = set()
+        for app in WINGET_APPS:
+            pkg_id = app["id"]
+            short_name = app["name"].lower().replace(" browser", "").replace(" search", "")
+            if pkg_id.lower() in corpus or short_name in corpus:
+                installed_ids.add(pkg_id)
+
         return {
-            "temp_files": self.scan_temp_files(),
-            "recycle_bin": self.scan_recycle_bin(),
-            "hibernation": self.scan_hibernation(),
-            "power_and_sleep": self.scan_power_and_sleep(),
-            "visual_and_gaming": self.scan_visual_and_gaming(),
-            "startup_apps": self.scan_startup_apps(),
-            "top_processes": self.scan_top_processes(limit=5),
+            "winget_available": winget_available,
+            "installed_ids": sorted(installed_ids),
         }
+
+    def scan_all(self) -> Dict[str, Any]:
+        """Executes all read-only diagnostic sensors concurrently for snappy startup."""
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            f_power = pool.submit(self.scan_power_and_sleep)
+            f_bloat = pool.submit(self.scan_bloatware)
+            f_winget = pool.submit(self.scan_installed_winget_apps)
+            f_temp = pool.submit(self.scan_temp_files)
+
+            recycle_bin = self.scan_recycle_bin()
+            hibernation = self.scan_hibernation()
+            visual_gaming = self.scan_visual_and_gaming()
+            startup_apps = self.scan_startup_apps()
+            top_processes = self.scan_top_processes(limit=5)
+            privacy_tweaks = self.scan_privacy_tweaks()
+            services = self.scan_services()
+
+            return {
+                "temp_files": f_temp.result(),
+                "recycle_bin": recycle_bin,
+                "hibernation": hibernation,
+                "power_and_sleep": f_power.result(),
+                "visual_and_gaming": visual_gaming,
+                "startup_apps": startup_apps,
+                "top_processes": top_processes,
+                "privacy_tweaks": privacy_tweaks,
+                "services": services,
+                "bloatware": f_bloat.result(),
+                "winget": f_winget.result(),
+            }
 
 
 if __name__ == "__main__":

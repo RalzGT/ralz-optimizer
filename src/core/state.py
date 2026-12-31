@@ -3,6 +3,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from src.core.catalogs import (
+    PRIVACY_TWEAKS,
+    WINDOWS_SERVICES,
+    build_service_disable_cmd,
+    build_service_restore_cmd,
+)
 from src.utils.logger import logger
 
 
@@ -35,6 +41,18 @@ class StateManager:
         hib = scan_results.get("hibernation", {})
         vg = scan_results.get("visual_and_gaming", {})
         apps = scan_results.get("startup_apps", [])
+        services = scan_results.get("services", {})
+        privacy = scan_results.get("privacy_tweaks", {})
+
+        svc_snapshot: Dict[str, str] = {}
+        for sname, sdata in services.items():
+            if sdata.get("exists"):
+                svc_snapshot[sname] = str(sdata.get("start_type", "manual"))
+
+        priv_snapshot: Dict[str, bool] = {
+            pid: bool(pdata.get("optimized", False))
+            for pid, pdata in privacy.items()
+        }
 
         return {
             "label": label,
@@ -63,23 +81,34 @@ class StateManager:
                 for a in apps
                 if a.get("name")
             ],
+            "services": svc_snapshot,
+            "privacy_tweaks": priv_snapshot,
         }
 
     def ensure_initial_snapshot(self, scan_results: Dict[str, Any]) -> Dict[str, Any]:
-        """Creates the baseline snapshot once if it does not exist yet."""
+        """Creates baseline snapshot once, or enriches v0.4 snapshot with newly added service/privacy fields."""
+        fresh = self._extract_payload(scan_results, label="Línea Base Inicial")
         if self.original_path.exists():
             try:
-                return json.loads(self.original_path.read_text(encoding="utf-8"))
+                existing = json.loads(self.original_path.read_text(encoding="utf-8"))
+                updated = False
+                for new_key in ("services", "privacy_tweaks"):
+                    if new_key not in existing and fresh.get(new_key):
+                        existing[new_key] = fresh[new_key]
+                        updated = True
+                if updated:
+                    self.original_path.write_text(
+                        json.dumps(existing, indent=2, ensure_ascii=False), encoding="utf-8"
+                    )
+                return existing
             except Exception:
                 pass
 
-        payload = self._extract_payload(scan_results, label="Línea Base Inicial")
-        self.original_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        self.original_path.write_text(json.dumps(fresh, indent=2, ensure_ascii=False), encoding="utf-8")
         logger.info(f"Initial baseline snapshot saved at {self.original_path}")
-        return payload
+        return fresh
 
     def save_manual_snapshot(self, scan_results: Dict[str, Any]) -> Dict[str, Any]:
-        """Saves an explicit user-triggered snapshot."""
         payload = self._extract_payload(scan_results, label="Snapshot Manual")
         self.latest_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
         if not self.original_path.exists():
@@ -101,7 +130,6 @@ class StateManager:
         current_scan: Optional[Dict[str, Any]] = None,
         include_unchanged_admin: bool = True,
     ) -> List[Dict[str, Any]]:
-        """Builds the sequence of whitelisted commands to revert system settings to the snapshot."""
         snap = self.load_active_snapshot()
         if not snap:
             return []
@@ -182,6 +210,51 @@ class StateManager:
             }
         )
 
+        # Privacy Tweaks rollback
+        saved_priv = snap.get("privacy_tweaks") or {}
+        cur_priv = (current_scan or {}).get("privacy_tweaks") or {}
+        for item in PRIVACY_TWEAKS:
+            pid = item["id"]
+            if pid not in saved_priv:
+                continue
+            was_opt = bool(saved_priv[pid])
+            now_opt = bool(cur_priv.get(pid, {}).get("optimized", was_opt))
+            needs_adm = bool(item["requires_admin"])
+            if (not needs_adm) or include_unchanged_admin or (was_opt != now_opt):
+                cmd = item["apply_cmd"] if was_opt else item["restore_cmd"]
+                actions.append(
+                    {
+                        "category": "REVERTIR",
+                        "description": f"Restaurar política '{item['title']}'",
+                        "command": cmd,
+                        "requires_admin": needs_adm,
+                    }
+                )
+
+        # Services rollback
+        saved_svcs = snap.get("services") or {}
+        cur_svcs = (current_scan or {}).get("services") or {}
+        valid_svc_names = {s["name"] for s in WINDOWS_SERVICES}
+        for sname, orig_start in saved_svcs.items():
+            if sname not in valid_svc_names:
+                continue
+            cur_start = str(cur_svcs.get(sname, {}).get("start_type", orig_start)).lower()
+            if include_unchanged_admin or (cur_start != str(orig_start).lower()):
+                cmd = (
+                    build_service_disable_cmd(sname)
+                    if str(orig_start).lower() == "disabled"
+                    else build_service_restore_cmd(sname, orig_start)
+                )
+                actions.append(
+                    {
+                        "category": "REVERTIR",
+                        "description": f"Restaurar servicio '{sname}' ({orig_start})",
+                        "command": cmd,
+                        "requires_admin": True,
+                    }
+                )
+
+        # Startup apps rollback
         cur_startup_map = {
             (a.get("name"), a.get("source")): bool(a.get("enabled", True))
             for a in (current_scan or {}).get("startup_apps", [])

@@ -1,17 +1,17 @@
 import ctypes
 import re
+import shutil
 import subprocess
 from typing import Any, Callable, Dict, List, Optional, Pattern, Tuple
 
+from src.core.catalogs import get_approved_catalog_commands
 from src.core.dry_run import DryRunManager
 from src.utils.logger import logger
 
+APPROVED_CATALOG_COMMANDS = get_approved_catalog_commands()
+
 WHITELIST_PATTERNS: List[Tuple[str, Pattern[str], bool]] = [
-    (
-        "flush_dns",
-        re.compile(r"^ipconfig /flushdns$"),
-        False,
-    ),
+    ("flush_dns", re.compile(r"^ipconfig /flushdns$"), False),
     (
         "temp_cleanup",
         re.compile(r'^Remove-Item -Path "\$env:TEMP\\\*" -Recurse -Force -ErrorAction SilentlyContinue$'),
@@ -93,7 +93,7 @@ def is_user_admin() -> bool:
 
 
 class ShellExecutor:
-    """Validates commands against strict regex patterns before simulating or running them."""
+    """Validates commands against strict catalog & regex rules before simulating or executing."""
 
     def __init__(
         self,
@@ -113,6 +113,10 @@ class ShellExecutor:
     @staticmethod
     def match_whitelist(command: str) -> Optional[Tuple[str, bool]]:
         cmd = command.strip()
+        if cmd in APPROVED_CATALOG_COMMANDS:
+            uses_ps = cmd.startswith(("Get-AppxPackage", "Stop-Service", "Set-Service", "Remove-Item", "Clear-RecycleBin", "Checkpoint-Computer"))
+            return "catalog_approved", uses_ps
+
         for rule_name, pattern, uses_powershell in WHITELIST_PATTERNS:
             if pattern.match(cmd):
                 return rule_name, uses_powershell
@@ -124,27 +128,35 @@ class ShellExecutor:
         description: str,
         command: str,
         requires_admin: bool = False,
+        log_override: Optional[Callable[[str, str, str], None]] = None,
     ) -> Dict[str, Any]:
-        matched = self.match_whitelist(command)
+        emit = log_override or self.dry_run_manager.log
+        cmd = command.strip()
+
+        matched = self.match_whitelist(cmd)
         if matched is None:
-            msg = f"{description} | Rechazado fuera de lista blanca: {command}"
+            msg = f"{description} | Bloqueado fuera de lista blanca: {cmd}"
             logger.warning(msg)
-            self.dry_run_manager.log(category, msg, prefix="BLOQUEADO")
+            emit(category, msg, "BLOQUEADO")
             return {"ok": False, "simulated": self.dry_run, "reason": "not_whitelisted"}
 
         _rule_name, uses_powershell = matched
 
         if self.dry_run:
-            msg = f"{description} [WHITELIST OK] | Comando: {command}"
+            msg = f"{description} [WHITELIST OK] | Comando: {cmd}"
             logger.info(f"[DRY-RUN] {category} | {msg}")
-            self.dry_run_manager.log(category, msg, prefix="DRY-RUN")
+            emit(category, msg, "DRY-RUN")
             return {"ok": True, "simulated": True}
 
         if requires_admin and not is_user_admin():
-            msg = f"{description} | Requiere abrir RalzOptimizer como Administrador ({command})"
+            msg = f"{description} | Requiere abrir RalzOptimizer como Administrador"
             logger.warning(msg)
-            self.dry_run_manager.log(category, msg, prefix="ADMIN-REQ")
+            emit(category, msg, "ADMIN-REQ")
             return {"ok": False, "simulated": False, "reason": "admin_required"}
+
+        is_winget = cmd.lower().startswith("winget ")
+        timeout_sec = 300 if is_winget else 60
+        out_encoding = "utf-8" if is_winget else "oem"
 
         try:
             if uses_powershell:
@@ -155,44 +167,53 @@ class ShellExecutor:
                     "-ExecutionPolicy",
                     "Bypass",
                     "-Command",
-                    command,
+                    cmd,
                 ]
                 res = subprocess.run(
                     args,
                     capture_output=True,
                     text=True,
-                    encoding="oem",
+                    encoding=out_encoding,
                     errors="replace",
                     creationflags=subprocess.CREATE_NO_WINDOW,
-                    timeout=45,
+                    timeout=timeout_sec,
                 )
             else:
+                run_cmd = cmd
+                if is_winget:
+                    wg_bin = shutil.which("winget")
+                    if not wg_bin:
+                        msg = f"{description} | Winget (App Installer) no está disponible en este equipo"
+                        emit(category, msg, "ERROR")
+                        return {"ok": False, "simulated": False, "reason": "winget_missing"}
+                    run_cmd = f'"{wg_bin}" ' + cmd[7:]
+
                 res = subprocess.run(
-                    command,
+                    run_cmd,
                     shell=False,
                     capture_output=True,
                     text=True,
-                    encoding="oem",
+                    encoding=out_encoding,
                     errors="replace",
                     creationflags=subprocess.CREATE_NO_WINDOW,
-                    timeout=30,
+                    timeout=timeout_sec,
                 )
 
             if res.returncode == 0:
-                msg = f"{description} [APLICADO] | Comando: {command}"
+                msg = f"{description} [APLICADO] | Comando: {cmd}"
                 logger.info(f"[EJECUTADO] {category} | {msg}")
-                self.dry_run_manager.log(category, msg, prefix="EJECUTADO")
+                emit(category, msg, "EJECUTADO")
                 return {"ok": True, "simulated": False}
 
-            err_detail = (res.stderr or res.stdout or f"Código {res.returncode}").strip().splitlines()
-            short_err = err_detail[0] if err_detail else f"Código {res.returncode}"
-            msg = f"{description} | Falló ({short_err})"
+            raw_err = (res.stderr or res.stdout or f"Código {res.returncode}").strip().splitlines()
+            short_err = raw_err[-1] if raw_err else f"Código {res.returncode}"
+            msg = f"{description} | Código {res.returncode}: {short_err}"
             logger.error(msg)
-            self.dry_run_manager.log(category, msg, prefix="ERROR")
+            emit(category, msg, "ERROR")
             return {"ok": False, "simulated": False, "reason": short_err}
 
         except Exception as exc:
             msg = f"{description} | Excepción: {exc}"
             logger.error(msg)
-            self.dry_run_manager.log(category, msg, prefix="ERROR")
+            emit(category, msg, "ERROR")
             return {"ok": False, "simulated": False, "reason": str(exc)}

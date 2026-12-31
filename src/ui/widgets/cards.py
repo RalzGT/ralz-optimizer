@@ -77,8 +77,6 @@ class ToggleSwitch(QCheckBox):
 
 
 class MetricCard(QFrame):
-    """Compact live telemetry card for CPU, RAM, and Disk."""
-
     def __init__(self, title: str, percentage: float = 0.0, detail: str = ""):
         super().__init__()
         self.setObjectName("MetricCard")
@@ -133,8 +131,6 @@ class MetricCard(QFrame):
 
 
 class StatusCard(QFrame):
-    """Diagnostic summary card for the Dashboard 2x2 grid."""
-
     def __init__(self, title: str, value: str, status: str, variant: str = "neutral"):
         super().__init__()
         self.setObjectName("StatusCard")
@@ -171,8 +167,6 @@ class StatusCard(QFrame):
 
 
 class TopProcessesCard(QFrame):
-    """Compact read-only card listing top 5 RAM-consuming processes."""
-
     def __init__(self):
         super().__init__()
         self.setObjectName("InteractiveCard")
@@ -241,8 +235,6 @@ class TopProcessesCard(QFrame):
 
 
 class InteractiveCard(QFrame):
-    """Uniform interactive card with inline status badge and right-aligned control(s)."""
-
     clicked = Signal()
 
     def __init__(
@@ -262,7 +254,7 @@ class InteractiveCard(QFrame):
         super().__init__()
         self.setObjectName("InteractiveCard")
         self.setMinimumHeight(78)
-        self.setMaximumHeight(94)
+        self.setMaximumHeight(96)
 
         self._on_action = on_action
         self._on_secondary_action = on_secondary_action
@@ -271,7 +263,6 @@ class InteractiveCard(QFrame):
         layout.setContentsMargins(18, 13, 18, 13)
         layout.setSpacing(16)
 
-        # Left column
         left_layout = QVBoxLayout()
         left_layout.setSpacing(4)
 
@@ -297,7 +288,6 @@ class InteractiveCard(QFrame):
         left_layout.addLayout(title_row)
         left_layout.addWidget(self.desc_label)
 
-        # Right column
         right_layout = QHBoxLayout()
         right_layout.setSpacing(8)
         right_layout.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
@@ -402,3 +392,188 @@ class InteractiveCard(QFrame):
         self.badge_label.setText(text)
         self.badge_label.setProperty("variant", variant)
         _refresh_style(self.badge_label)
+
+
+class RiskActionCard(QFrame):
+    """Detailed card displaying What it does, System Impact, Risk Indicator, and Status."""
+
+    RISK_LABELS = {
+        "bajo": "● Riesgo Bajo",
+        "medio": "▲ Riesgo Medio",
+        "alto": "◆ Riesgo Alto",
+    }
+
+    def __init__(
+        self,
+        title: str,
+        what_it_does: str,
+        impact: str,
+        risk: str,
+        status_text: str,
+        status_variant: str = "neutral",
+        primary_label: str = "Aplicar",
+        primary_style: str = "SecondaryBtn",
+        on_primary: Optional[Callable] = None,
+        secondary_label: Optional[str] = None,
+        on_secondary: Optional[Callable] = None,
+        primary_enabled: bool = True,
+    ):
+        super().__init__()
+        self.setObjectName("RiskCard")
+        self.setMinimumHeight(98)
+
+        self._on_primary = on_primary
+        self._on_secondary = on_secondary
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(18, 13, 18, 13)
+        layout.setSpacing(16)
+
+        left_col = QVBoxLayout()
+        left_col.setSpacing(4)
+
+        top_row = QHBoxLayout()
+        top_row.setSpacing(8)
+
+        self.title_lbl = QLabel(title)
+        self.title_lbl.setObjectName("CardTitle")
+
+        risk_key = risk.lower() if risk.lower() in self.RISK_LABELS else "bajo"
+        self.risk_badge = QLabel(self.RISK_LABELS[risk_key])
+        self.risk_badge.setObjectName("RiskBadge")
+        self.risk_badge.setProperty("risk", risk_key)
+        self.risk_badge.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+
+        self.status_badge = QLabel(status_text)
+        self.status_badge.setObjectName("CardBadge")
+        self.status_badge.setProperty("variant", status_variant)
+        self.status_badge.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+
+        top_row.addWidget(self.title_lbl)
+        top_row.addWidget(self.risk_badge)
+        top_row.addWidget(self.status_badge)
+        top_row.addStretch()
+
+        what_lbl = QLabel(f"Qué hace: {what_it_does}")
+        what_lbl.setObjectName("CardDesc")
+        what_lbl.setWordWrap(True)
+
+        impact_lbl = QLabel(f"Impacto en el equipo: {impact}")
+        impact_lbl.setObjectName("ImpactText")
+        impact_lbl.setProperty("risk", risk_key)
+        impact_lbl.setWordWrap(True)
+
+        left_col.addLayout(top_row)
+        left_col.addWidget(what_lbl)
+        left_col.addWidget(impact_lbl)
+
+        right_col = QHBoxLayout()
+        right_col.setSpacing(8)
+        right_col.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+
+        if secondary_label:
+            self.sec_btn = QPushButton(secondary_label)
+            self.sec_btn.setObjectName("GhostBtn")
+            self.sec_btn.setFixedHeight(32)
+            self.sec_btn.setMinimumWidth(98)
+            self.sec_btn.setCursor(Qt.PointingHandCursor)
+            self.sec_btn.clicked.connect(lambda: self._on_secondary() if self._on_secondary else None)
+            right_col.addWidget(self.sec_btn)
+
+        self.pri_btn = QPushButton(primary_label)
+        self.pri_btn.setObjectName(primary_style)
+        self.pri_btn.setFixedHeight(32)
+        self.pri_btn.setMinimumWidth(134)
+        self.pri_btn.setEnabled(primary_enabled)
+        self.pri_btn.setCursor(Qt.PointingHandCursor if primary_enabled else Qt.ArrowCursor)
+        self.pri_btn.clicked.connect(lambda: self._on_primary() if self._on_primary else None)
+        right_col.addWidget(self.pri_btn)
+
+        layout.addLayout(left_col, 1)
+        layout.addLayout(right_col, 0)
+
+    def set_status(self, text: str, variant: str = "sim") -> None:
+        self.status_badge.setText(text)
+        self.status_badge.setProperty("variant", variant)
+        _refresh_style(self.status_badge)
+
+
+class AppCatalogCard(QFrame):
+    """Selectable WinUtil-style application card for the Winget catalog."""
+
+    selection_changed = Signal(str, bool)
+
+    def __init__(
+        self,
+        pkg_id: str,
+        name: str,
+        category: str,
+        description: str,
+        installed: bool = False,
+        selected: bool = False,
+    ):
+        super().__init__()
+        self.pkg_id = pkg_id
+        self.app_name = name
+        self.category = category
+        self.installed = installed
+
+        self.setObjectName("AppCard")
+        self.setProperty("selected", "true" if selected else "false")
+        self.setCursor(Qt.PointingHandCursor)
+        self.setMinimumHeight(96)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(15, 12, 15, 12)
+        layout.setSpacing(6)
+
+        top_row = QHBoxLayout()
+        top_row.setSpacing(8)
+
+        self.checkbox = QCheckBox(name)
+        self.checkbox.setObjectName("AppCheck")
+        self.checkbox.setChecked(selected)
+        self.checkbox.setCursor(Qt.PointingHandCursor)
+        self.checkbox.toggled.connect(self._on_toggled)
+
+        top_row.addWidget(self.checkbox)
+        top_row.addStretch()
+
+        self.state_badge = QLabel("Instalada" if installed else category)
+        self.state_badge.setObjectName("CardBadge")
+        self.state_badge.setProperty("variant", "good" if installed else "neutral")
+        self.state_badge.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+        top_row.addWidget(self.state_badge)
+
+        desc_lbl = QLabel(description)
+        desc_lbl.setObjectName("CardDesc")
+        desc_lbl.setWordWrap(True)
+
+        id_lbl = QLabel(f"winget: {pkg_id}")
+        id_lbl.setObjectName("PkgIdLabel")
+
+        layout.addLayout(top_row)
+        layout.addWidget(desc_lbl)
+        layout.addWidget(id_lbl)
+
+    def _on_toggled(self, checked: bool) -> None:
+        self.setProperty("selected", "true" if checked else "false")
+        _refresh_style(self)
+        self.selection_changed.emit(self.pkg_id, checked)
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton:
+            self.checkbox.setChecked(not self.checkbox.isChecked())
+        super().mousePressEvent(event)
+
+    def set_selected_silent(self, checked: bool) -> None:
+        self.checkbox.blockSignals(True)
+        self.checkbox.setChecked(checked)
+        self.checkbox.blockSignals(False)
+        self.setProperty("selected", "true" if checked else "false")
+        _refresh_style(self)
+
+    def mark_simulated_or_installed(self, text: str) -> None:
+        self.state_badge.setText(text)
+        self.state_badge.setProperty("variant", "sim")
+        _refresh_style(self.state_badge)
