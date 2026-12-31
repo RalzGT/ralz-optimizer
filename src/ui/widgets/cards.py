@@ -1,129 +1,304 @@
-from typing import Any, Optional, Callable, List, Dict
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QLabel, QProgressBar, QHBoxLayout, QPushButton, QComboBox, QCheckBox
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QFrame
+from typing import Any, Callable, List, Optional
+from PySide6.QtCore import Qt, Signal, QRectF, QSize
+from PySide6.QtGui import QPainter, QColor, QPen, QBrush
+from PySide6.QtWidgets import (
+    QFrame,
+    QVBoxLayout,
+    QHBoxLayout,
+    QLabel,
+    QProgressBar,
+    QPushButton,
+    QComboBox,
+    QCheckBox,
+    QSizePolicy,
+)
+
+
+def _refresh_style(widget) -> None:
+    widget.style().unpolish(widget)
+    widget.style().polish(widget)
+    widget.update()
+
+
+class ToggleSwitch(QCheckBox):
+    """Windows 11 style pill toggle switch painted natively."""
+
+    def __init__(self, checked: bool = False, parent=None):
+        super().__init__(parent)
+        self.setChecked(bool(checked))
+        self.setFixedSize(44, 24)
+        self.setCursor(Qt.PointingHandCursor)
+        self._hovered = False
+
+    def sizeHint(self) -> QSize:
+        return QSize(44, 24)
+
+    def hitButton(self, pos) -> bool:
+        return self.contentsRect().contains(pos)
+
+    def enterEvent(self, event):
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+
+        rect = QRectF(1.0, 1.0, self.width() - 2.0, self.height() - 2.0)
+        radius = rect.height() / 2.0
+
+        if self.isChecked():
+            bg = QColor("#1484db" if self._hovered else "#0078D4")
+            border = QColor("#38bdf8" if self._hovered else "#1484db")
+            knob_x = self.width() - 21.0
+            knob_color = QColor("#ffffff")
+        else:
+            bg = QColor("#2f2f3b" if self._hovered else "#23232c")
+            border = QColor("#525266" if self._hovered else "#3f3f4e")
+            knob_x = 3.0
+            knob_color = QColor("#d4d4d8")
+
+        painter.setPen(QPen(border, 1.1))
+        painter.setBrush(QBrush(bg))
+        painter.drawRoundedRect(rect, radius, radius)
+
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QBrush(knob_color))
+        painter.drawEllipse(QRectF(knob_x, 3.0, 18.0, 18.0))
+        painter.end()
+
 
 class MetricCard(QFrame):
-    def __init__(self, title: str, percentage: float, detail: str):
+    """Compact live telemetry card for CPU, RAM, and Disk."""
+
+    def __init__(self, title: str, percentage: float = 0.0, detail: str = ""):
         super().__init__()
-        self.setFrameStyle(QFrame.StyledPanel)
         self.setObjectName("MetricCard")
+        self.setFixedHeight(118)
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 14, 18, 14)
+        layout.setSpacing(8)
 
-        title_label = QLabel(title)
-        title_label.setStyleSheet("font-weight: bold; font-size: 14px;")
+        top_row = QHBoxLayout()
+        top_row.setSpacing(8)
 
-        self.percentage_label = QLabel(f"{percentage}%")
-        self.percentage_label.setStyleSheet("font-size: 28px; font-weight: bold; color: #0078D4;")
+        self.title_label = QLabel(title)
+        self.title_label.setObjectName("MetricTitle")
+
+        self.percentage_label = QLabel(f"{percentage:.1f}%")
+        self.percentage_label.setObjectName("MetricValue")
+        self.percentage_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+
+        top_row.addWidget(self.title_label)
+        top_row.addStretch()
+        top_row.addWidget(self.percentage_label)
 
         self.progress_bar = QProgressBar()
-        self.progress_bar.setValue(int(percentage))
-        self.progress_bar.setFormat(f"{percentage}%")
-        self.progress_bar.setStyleSheet("QProgressBar { border: 1px solid #323238; border-radius: 5px; text-align: center; }")
+        self.progress_bar.setObjectName("MetricBar")
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setFixedHeight(6)
+        self.progress_bar.setTextVisible(False)
+        self.progress_bar.setProperty("level", "normal")
 
-        detail_label = QLabel(detail)
-        detail_label.setStyleSheet("color: #aaaaaa; font-size: 12px;")
+        self.detail_label = QLabel(detail)
+        self.detail_label.setObjectName("MetricDetail")
 
-        layout.addWidget(title_label)
-        layout.addWidget(self.percentage_label)
+        layout.addLayout(top_row)
         layout.addWidget(self.progress_bar)
-        layout.addWidget(detail_label)
+        layout.addWidget(self.detail_label)
 
-    def update_value(self, percentage: float, detail: str = None):
-        val = float(percentage)
+        self.update_value(percentage, detail)
+
+    def update_value(self, percentage: float, detail: Optional[str] = None) -> None:
+        val = max(0.0, min(100.0, float(percentage)))
         self.percentage_label.setText(f"{val:.1f}%")
-        self.progress_bar.setValue(int(val))
-        self.progress_bar.setFormat(f"{val:.1f}%")
+        self.progress_bar.setValue(int(round(val)))
+
+        level = "high" if val >= 88.0 else ("warn" if val >= 72.0 else "normal")
+        if self.progress_bar.property("level") != level:
+            self.progress_bar.setProperty("level", level)
+            _refresh_style(self.progress_bar)
+
+        if detail is not None:
+            self.detail_label.setText(detail)
+
 
 class StatusCard(QFrame):
-    def __init__(self, title: str, value: str, status: str):
+    """Diagnostic summary card for the Dashboard 2x2 grid."""
+
+    def __init__(self, title: str, value: str, status: str, variant: str = "neutral"):
         super().__init__()
-        self.setFrameStyle(QFrame.StyledPanel)
         self.setObjectName("StatusCard")
+        self.setFixedHeight(100)
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 12, 18, 12)
+        layout.setSpacing(6)
 
-        title_label = QLabel(title)
-        title_label.setStyleSheet("font-weight: bold; font-size: 12px;")
+        self.title_label = QLabel(title)
+        self.title_label.setObjectName("StatusTitle")
 
         self.value_label = QLabel(value)
-        self.value_label.setStyleSheet("font-size: 16px; font-weight: bold;")
+        self.value_label.setObjectName("StatusValue")
 
-        status_label = QLabel(status)
-        status_label.setStyleSheet("color: #0078D4; font-size: 10px; font-weight: bold;")
+        badge_row = QHBoxLayout()
+        badge_row.setContentsMargins(0, 0, 0, 0)
+        self.badge_label = QLabel(status)
+        self.badge_label.setObjectName("CardBadge")
+        self.badge_label.setProperty("variant", variant)
+        self.badge_label.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+        badge_row.addWidget(self.badge_label)
+        badge_row.addStretch()
 
-        layout.addWidget(title_label)
+        layout.addWidget(self.title_label)
         layout.addWidget(self.value_label)
-        layout.addWidget(status_label)
+        layout.addLayout(badge_row)
+
+    def update_status(self, value: str, status: str, variant: str = "neutral") -> None:
+        self.value_label.setText(value)
+        self.badge_label.setText(status)
+        self.badge_label.setProperty("variant", variant)
+        _refresh_style(self.badge_label)
+
 
 class InteractiveCard(QFrame):
-    clicked = Signal()
-    def __init__(self, title: str, description: str, status_badge: str, control_type: str = "button",
-                   control_value: Any = None, control_label: str = "Simular",
-                   on_action: Callable = None):
-        super().__init__()
-        self.setFrameStyle(QFrame.StyledPanel)
-        self.setObjectName("InteractiveCard")
+    """Uniform interactive card with inline status badge and right-aligned control."""
 
-        # Custom Style handled by QSS but we set some properties here
-        self.setMinimumHeight(100)
+    clicked = Signal()
+
+    def __init__(
+        self,
+        title: str,
+        description: str,
+        status_badge: str,
+        control_type: str = "button",
+        control_value: Any = None,
+        control_label: str = "Simular",
+        on_action: Optional[Callable] = None,
+        badge_variant: str = "neutral",
+        selected_option: Optional[str] = None,
+    ):
+        super().__init__()
+        self.setObjectName("InteractiveCard")
+        self.setMinimumHeight(80)
+        self.setMaximumHeight(94)
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(10, 10, 10, 10)
-        layout.setSpacing(15)
+        layout.setContentsMargins(18, 14, 18, 14)
+        layout.setSpacing(16)
 
-        # Left side
+        # Left column: Title + inline badge on row 1, description on row 2
         left_layout = QVBoxLayout()
-        title_label = QLabel(title)
-        title_label.setStyleSheet("font-weight: bold; font-size: 14px; color: white;")
+        left_layout.setSpacing(5)
 
-        desc_label = QLabel(description)
-        desc_label.setStyleSheet("color: #aaaaaa; font-size: 12px;")
+        title_row = QHBoxLayout()
+        title_row.setSpacing(10)
 
-        badge_label = QLabel(status_badge)
-        badge_label.setStyleSheet("background-color: #3a2e14; color: #f5b942; padding: 2px 6px; border-radius: 4px; font-size: 10px;")
+        self.title_label = QLabel(title)
+        self.title_label.setObjectName("CardTitle")
 
-        left_layout.addWidget(title_label)
-        left_layout.addWidget(desc_label)
-        left_layout.addWidget(badge_label)
+        self.badge_label = QLabel(status_badge)
+        self.badge_label.setObjectName("CardBadge")
+        self.badge_label.setProperty("variant", badge_variant)
+        self.badge_label.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
 
-        # Right side
-        right_layout = QVBoxLayout()
-        control_widget = None
+        title_row.addWidget(self.title_label)
+        title_row.addWidget(self.badge_label)
+        title_row.addStretch()
 
-        if control_type == "button":
+        self.desc_label = QLabel(description)
+        self.desc_label.setObjectName("CardDesc")
+        self.desc_label.setWordWrap(True)
+
+        left_layout.addLayout(title_row)
+        left_layout.addWidget(self.desc_label)
+
+        # Right column: Interactive control
+        right_layout = QHBoxLayout()
+        right_layout.setSpacing(10)
+        right_layout.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+
+        self.switch_widget: Optional[ToggleSwitch] = None
+        self.combo_widget: Optional[QComboBox] = None
+
+        if control_type in ("button", "primary_button"):
             btn = QPushButton(control_label)
-            btn.setMinimumHeight(35)
-            btn.clicked.connect(lambda _=None: (self.clicked.emit(), on_action() if on_action else None))
-            control_widget = btn
+            btn.setObjectName("PrimaryBtn" if control_type == "primary_button" else "SecondaryBtn")
+            btn.setFixedHeight(32)
+            btn.setMinimumWidth(138)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.clicked.connect(self._handle_button)
+            self._on_action = on_action
+            right_layout.addWidget(btn)
+
         elif control_type == "switch":
-            cb = QCheckBox()
-            cb.setChecked(True if control_value else False)
-            cb.setCheckable(True)
-            # Style this as a pill switch in QSS
-            cb.clicked.connect(lambda _=None: (self.clicked.emit(), on_action() if on_action else None))
-            control_widget = cb
+            is_on = bool(control_value)
+            self.state_label = QLabel("Activo" if is_on else "Inactivo")
+            self.state_label.setObjectName("SwitchStateLabel")
+
+            sw = ToggleSwitch(checked=is_on)
+            self.switch_widget = sw
+            self._on_action = on_action
+            sw.clicked.connect(self._handle_switch)
+
+            right_layout.addWidget(self.state_label)
+            right_layout.addWidget(sw)
+
         elif control_type == "combo":
+            options: List[str] = list(control_value) if isinstance(control_value, (list, tuple)) else []
             combo = QComboBox()
-            combo.addItems([control_label] + list(control_value))
-            btn = QPushButton("Aplicar")
-            btn.setMinimumHeight(35)
-            btn.clicked.connect(lambda _=None: (self.clicked.emit(), on_action() if on_action else None))
+            combo.setObjectName("CardCombo")
+            combo.setFixedHeight(32)
+            combo.setMinimumWidth(168)
+            combo.addItems(options)
+            if selected_option and selected_option in options:
+                combo.setCurrentText(selected_option)
+            self.combo_widget = combo
 
-            hbox = QHBoxLayout()
-            hbox.addWidget(combo)
-            hbox.addWidget(btn)
-            right_layout.addLayout(hbox)
-            control_widget = None # handled by hbox
-        else:
-            right_layout.addWidget(QLabel(description))
-            control_widget = None
+            btn = QPushButton(control_label or "Aplicar")
+            btn.setObjectName("SecondaryBtn")
+            btn.setFixedHeight(32)
+            btn.setFixedWidth(92)
+            btn.setCursor(Qt.PointingHandCursor)
+            self._on_action = on_action
+            btn.clicked.connect(self._handle_combo)
 
-        if control_widget:
-            right_layout.addWidget(control_widget)
+            right_layout.addWidget(combo)
+            right_layout.addWidget(btn)
 
-        layout.addLayout(left_layout)
-        layout.addLayout(right_layout)
+        layout.addLayout(left_layout, 1)
+        layout.addLayout(right_layout, 0)
 
-from typing import Callable
+    def _handle_button(self) -> None:
+        self.clicked.emit()
+        if self._on_action:
+            self._on_action()
+
+    def _handle_switch(self, checked: bool) -> None:
+        self.state_label.setText("Activo" if checked else "Inactivo")
+        self.clicked.emit()
+        if self._on_action:
+            try:
+                self._on_action(checked)
+            except TypeError:
+                self._on_action()
+
+    def _handle_combo(self) -> None:
+        self.clicked.emit()
+        if self._on_action and self.combo_widget is not None:
+            try:
+                self._on_action(self.combo_widget.currentText(), self.combo_widget.currentIndex())
+            except TypeError:
+                self._on_action()
+
+    def set_badge(self, text: str, variant: str = "neutral") -> None:
+        self.badge_label.setText(text)
+        self.badge_label.setProperty("variant", variant)
+        _refresh_style(self.badge_label)

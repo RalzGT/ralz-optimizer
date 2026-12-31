@@ -83,85 +83,75 @@ class SystemScanner:
         }
 
     def scan_power_and_sleep(self) -> Dict[str, Any]:
-        """Retrieves active power scheme and sleep settings."""
-        results = {
+        """Retrieves active power scheme and sleep settings (read-only)."""
+        results: Dict[str, Any] = {
             "active_scheme": None,
             "available_schemes": [],
             "sleep_settings": {
-                "ac_timeout": "Unknown",
-                "dc_timeout": "Unknown"
-            }
+                "ac_timeout": "Desconocido",
+                "dc_timeout": "Desconocido",
+            },
         }
+        guid_re = r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"
+        active_guid = None
 
         try:
-            # Get active scheme and available schemes
+            res_act = subprocess.run(
+                ["powercfg", "/getactivescheme"],
+                capture_output=True,
+                text=True,
+                encoding="oem",
+                errors="replace",
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+            if res_act.returncode == 0:
+                m_act = re.search(guid_re, res_act.stdout)
+                if m_act:
+                    active_guid = m_act.group(1).lower()
+
             res_list = subprocess.run(
                 ["powercfg", "/list"],
                 capture_output=True,
                 text=True,
                 encoding="oem",
                 errors="replace",
-                creationflags=subprocess.CREATE_NO_WINDOW
+                creationflags=subprocess.CREATE_NO_WINDOW,
             )
             if res_list.returncode == 0:
-                # Regex: ([0-9a-fA-F-]{36})\s+\(([^)]+)\)
-                # Example: 381b4281-57ba-4e6a-811a-182a342a1250 (Balanced)
-                matches = re.findall(r"([0-9a-fA-F-]{36})\s+\(([^)]+)\)", res_list.stdout)
-                for guid, name in matches:
-                    active = "*" in name
-                    results["available_schemes"].append({
-                        "name": name,
-                        "guid": guid,
-                        "active": active
-                    })
-                    if active:
-                        results["active_scheme"] = {"name": name, "guid": guid}
+                for line in res_list.stdout.splitlines():
+                    m = re.search(guid_re + r"\s+\(([^)]+)\)\s*(\*?)", line)
+                    if m:
+                        guid, name, star = m.group(1), m.group(2).strip(), m.group(3)
+                        is_active = (star == "*") or (active_guid is not None and guid.lower() == active_guid)
+                        results["available_schemes"].append({
+                            "name": name,
+                            "guid": guid,
+                            "active": is_active,
+                        })
+                        if is_active:
+                            results["active_scheme"] = {"name": name, "guid": guid}
 
-            # Get active scheme GUID
-            res_active = subprocess.run(
-                ["powercfg", "/getactivescheme"],
-                capture_output=True,
-                text=True,
-                encoding="oem",
-                errors="replace",
-                creationflags=subprocess.CREATE_NO_WINDOW
-            )
-            if res_active.returncode == 0:
-                active_guid = res_active.stdout.strip()
-                for scheme in results["available_schemes"]:
-                    if scheme["guid"] == active_guid:
-                        scheme["active"] = True
-                        results["active_scheme"] = {"name": scheme["name"], "guid": scheme["guid"]}
+            if not results["active_scheme"] and results["available_schemes"]:
+                first = results["available_schemes"][0]
+                results["active_scheme"] = {"name": first["name"], "guid": first["guid"]}
 
-            # Get sleep settings for the current scheme
             res_sleep = subprocess.run(
                 ["powercfg", "/query", "SCHEME_CURRENT", "SUB_SLEEP", "STANDBYIDLE"],
                 capture_output=True,
                 text=True,
                 encoding="oem",
                 errors="replace",
-                creationflags=subprocess.CREATE_NO_WINDOW
+                creationflags=subprocess.CREATE_NO_WINDOW,
             )
             if res_sleep.returncode == 0:
-                # Find hex values r"0x([0-9a-fA-F]{8})"
-                hex_matches = re.findall(r"0x([0-9a-fA-F]{8})", res_sleep.stdout)
-                if len(hex_matches) >= 2:
-                    # The last two values
-                    # The penúltimo (second to last) is CA/AC in seconds
-                    # The último (last) is CC/DC in seconds
-                    ac_val = int(hex_matches[-2], 16)
-                    dc_val = int(hex_matches[-1], 16)
-
-                    def format_time(seconds):
-                        if seconds == 0:
-                            return "Nunca"
-                        return f"{seconds // 60} min"
-
-                    results["sleep_settings"]["ac_timeout"] = format_time(ac_val)
-                    results["sleep_settings"]["dc_timeout"] = format_time(dc_val)
-
-        except Exception as e:
-            results["error"] = str(e)
+                hex_vals = re.findall(r"0x([0-9a-fA-F]{8})", res_sleep.stdout)
+                if len(hex_vals) >= 2:
+                    ac_sec = int(hex_vals[-2], 16)
+                    dc_sec = int(hex_vals[-1], 16)
+                    results["sleep_settings"]["ac_timeout"] = "Nunca" if ac_sec == 0 else f"{ac_sec // 60} min"
+                    results["sleep_settings"]["dc_timeout"] = "Nunca" if dc_sec == 0 else f"{dc_sec // 60} min"
+        except Exception:
+            pass
 
         return results
 
