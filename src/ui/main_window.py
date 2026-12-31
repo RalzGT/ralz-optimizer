@@ -125,7 +125,7 @@ class MainWindow(QMainWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("RalzOptimizer v0.5.1 · Suite de Optimización Segura")
+        self.setWindowTitle("RalzOptimizer v1.0 · Suite de Optimización Segura")
         self.resize(1200, 830)
         self.setMinimumSize(1020, 690)
 
@@ -189,7 +189,7 @@ class MainWindow(QMainWindow):
 
         brand_title = QLabel("RalzOptimizer")
         brand_title.setObjectName("BrandTitle")
-        brand_ver = QLabel("v0.5.1  ·  Async & Progress UI")
+        brand_ver = QLabel("v1.0  ·  Windows 11 Edition")
         brand_ver.setObjectName("BrandVersion")
 
         sb_layout.addWidget(brand_title)
