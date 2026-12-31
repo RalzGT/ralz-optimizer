@@ -6,7 +6,12 @@ ALLOWED_COMMANDS = [
     "ipconfig /flushdns",
     "powercfg /hibernate off",
     "del /q /f %TEMP%\\*",
-    "msconfig"
+    "msconfig",
+    "Remove-Item -Path \"$env:LocalAppData\\Microsoft\\Windows\\Explorer\" -Recurse -Force",
+    "powercfg /setactive 8c5e7123-610c-4381-932b-9723d903c203",
+    'reg add "HKCU\Control Panel\Desktop" /v UserPreferencesMask /t REG_BINARY /d 90000000 /f',
+    'reg add "HKCU\Software\GameBar" /v EnableGameBar /t REG_DWORD /d 1 /f',
+    'Checkpoint-Computer -Description "RalzOptimizer Backup" -RestorePointType "MODIFY_SETTINGS"'
 ]
 
 class ShellExecutor:
